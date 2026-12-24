@@ -63,15 +63,14 @@ impl OtelReceiver {
             ));
         }
 
-        let runtime = Runtime::new()?;
-
         let addr = if listen_on_all_interfaces {
             SocketAddr::from(([0, 0, 0, 0], port))
         } else {
             SocketAddr::from(([127, 0, 0, 1], port))
         };
-        
+
         // Synchronously try to start listening, return an error if it fails (e.g., port already in use)
+        let runtime = Runtime::new()?;
         let listener = runtime.block_on(TcpListener::bind(addr))?;
 
         // Serving requests in the thread pool
@@ -108,14 +107,16 @@ impl OtelReceiver {
                     continue;
                 },
             };
-            let io = TokioIo::new(stream);
+
             let traces_senders = traces_senders.clone();
             let logs_senders = logs_senders.clone();
             let metrics_senders = metrics_senders.clone();
+
             let trace_reemitter = trace_reemitter.clone();
             let logs_reemitter = logs_reemitter.clone();
             let metrics_reemitter = metrics_reemitter.clone();
 
+            let io = TokioIo::new(stream);
             tokio::task::spawn(async move {
 
                 if let Err(err) = auto::Builder::new(TokioExecutor::new())
@@ -322,3 +323,166 @@ impl OtelReceiver {
     }
 }
 
+#[cfg(test)]
+mod tests {
+
+    use super::*;
+    use opentelemetry_proto::tonic::{
+        logs::v1::{ResourceLogs, ScopeLogs},
+        metrics::v1::{ResourceMetrics, ScopeMetrics},
+        trace::v1::{ResourceSpans, ScopeSpans},
+    };
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    // Send a raw HTTP/1.1 request and return the full response for status, header, and body assertions.
+    fn request(port: u16, method: &str, path: &str, body: &[u8]) -> String {
+
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        stream.set_write_timeout(Some(TIMEOUT)).unwrap();
+
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len(),
+        )
+        .unwrap();
+
+        stream.write_all(body).unwrap();
+
+        // The request asks the server to close the connection so EOF marks the end of the response.
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+
+        response
+    }
+
+    #[test]
+    fn routes_and_forwards_each_telemetry_signal() {
+
+        let (trace_tx, trace_rx) = channel();
+        let (second_trace_tx, second_trace_rx) = channel();
+        let (log_tx, log_rx) = channel();
+        let (metric_tx, metric_rx) = channel();
+
+        let port = 4318;
+        let _receiver = OtelReceiver::start(
+            port,
+            vec![trace_tx, second_trace_tx],
+            vec![log_tx],
+            vec![metric_tx],
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+
+        let span = Span {
+            name: "test span".into(),
+            ..Default::default()
+        };
+        let log = LogRecord {
+            severity_text: "INFO".into(),
+            ..Default::default()
+        };
+        let metric = Metric {
+            name: "test metric".into(),
+            ..Default::default()
+        };
+        
+        // OTLP nests records under resources and scopes; subscribers receive individual records.
+        let traces = ExportTraceServiceRequest {
+            resource_spans: vec![ResourceSpans {
+                scope_spans: vec![ScopeSpans {
+                    spans: vec![span.clone()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        let logs = ExportLogsServiceRequest {
+            resource_logs: vec![ResourceLogs {
+                scope_logs: vec![ScopeLogs {
+                    log_records: vec![log.clone()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        let metrics = ExportMetricsServiceRequest {
+            resource_metrics: vec![ResourceMetrics {
+                scope_metrics: vec![ScopeMetrics {
+                    metrics: vec![metric.clone()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+
+        for (path, body) in [
+            ("/v1/traces", traces.encode_to_vec()),
+            ("/v1/logs", logs.encode_to_vec()),
+            ("/v1/metrics", metrics.encode_to_vec()),
+        ] {
+            let response = request(port, "POST", path, &body);
+            assert!(response.starts_with("HTTP/1.1 200 "), "{path}: {response}");
+            assert!(response.contains("\r\ncontent-type: application/x-protobuf\r\n"));
+        }
+
+        // A successful HTTP response alone does not prove delivery or fan-out to both trace subscribers.
+        assert_eq!(trace_rx.recv_timeout(TIMEOUT).unwrap(), span);
+        assert_eq!(second_trace_rx.recv_timeout(TIMEOUT).unwrap(), span);
+        assert_eq!(log_rx.recv_timeout(TIMEOUT).unwrap(), log);
+        assert_eq!(metric_rx.recv_timeout(TIMEOUT).unwrap(), metric);
+    }
+
+    #[test]
+    fn rejects_malformed_protobuf() {
+
+        let (trace_tx, trace_rx) = channel();
+        let port = 4319;
+        let _receiver =
+            OtelReceiver::start(port, vec![trace_tx], vec![], vec![], None, None, None, false)
+                .unwrap();
+
+        // A lone continuation byte is a truncated protobuf varint.
+        for path in ["/v1/traces", "/v1/logs", "/v1/metrics"] {
+            let response = request(port, "POST", path, &[0x80]);
+            assert!(response.starts_with("HTTP/1.1 400 "), "{path}: {response}");
+            assert!(response.ends_with("Failed to decode request body"));
+        }
+
+        // A decode failure must not produce a trace record for subscribers.
+        assert_eq!(trace_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+    }
+
+    #[test]
+    fn rejects_unknown_paths_and_unsupported_methods() {
+
+        let port = 4320;
+        let _receiver =
+            OtelReceiver::start(port, vec![], vec![], vec![], None, None, None, false).unwrap();
+
+        // Keep one half of the route valid in each case to check both dispatch conditions.
+        for (method, path) in [("POST", "/v1/unknown"), ("GET", "/v1/traces")] {
+            let response = request(port, method, path, &[]);
+            assert!(response.starts_with("HTTP/1.1 404 "), "{method} {path}: {response}");
+        }
+    }
+
+    #[tokio::test]
+    async fn start_rejects_an_async_context() {
+
+        // Startup blocks on its own runtime, so calling it from an active runtime must return an error.
+        let result = OtelReceiver::start(0, vec![], vec![], vec![], None, None, None, false);
+
+        assert!(matches!(result, Err(error) if error.kind() == ErrorKind::Unsupported));
+    }
+}
