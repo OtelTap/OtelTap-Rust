@@ -453,10 +453,15 @@ mod tests {
                 .unwrap();
 
         // A lone continuation byte is a truncated protobuf varint.
-        for path in ["/v1/traces", "/v1/logs", "/v1/metrics"] {
+        for (path, signal) in [
+            ("/v1/traces", "trace"),
+            ("/v1/logs", "log"),
+            ("/v1/metrics", "metric"),
+        ] {
             let response = request(port, "POST", path, &[0x80]);
             assert!(response.starts_with("HTTP/1.1 400 "), "{path}: {response}");
-            assert!(response.ends_with("Failed to decode request body"));
+            let (_, body) = response.split_once("\r\n\r\n").unwrap();
+            assert_eq!(body, format!("Failed to decode {signal} request body"), "{path}");
         }
 
         // A decode failure must not produce a trace record for subscribers.
