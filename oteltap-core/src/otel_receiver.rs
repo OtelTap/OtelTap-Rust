@@ -173,14 +173,14 @@ impl OtelReceiver {
         let request_bytes = match req.collect().await {
             Ok(c) => c.to_bytes(),
             Err(_) => {
-                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to read request body"));
+                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to read trace request body"));
             }
         };
 
         let trace_request = match ExportTraceServiceRequest::decode(request_bytes.clone()) {
             Ok(req) => req,
             Err(_) => {
-                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to decode request body"));
+                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to decode trace request body"));
             }
         };
 
@@ -221,14 +221,14 @@ impl OtelReceiver {
         let request_bytes = match req.collect().await {
             Ok(c) => c.to_bytes(),
             Err(_) => {
-                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to read request body"));
+                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to read log request body"));
             }
         };
 
         let log_request = match ExportLogsServiceRequest::decode(request_bytes.clone()) {
             Ok(req) => req,
             Err(_) => {
-                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to decode request body"));
+                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to decode log request body"));
             }
         };
 
@@ -268,14 +268,14 @@ impl OtelReceiver {
         let request_bytes = match req.collect().await {
             Ok(c) => c.to_bytes(),
             Err(_) => {
-                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to read request body"));
+                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to read metric request body"));
             }
         };
 
         let metric_request = match ExportMetricsServiceRequest::decode(request_bytes.clone()) {
             Ok(req) => req,
             Err(_) => {
-                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to decode request body"));
+                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to decode metric request body"));
             }
         };
 
