@@ -49,6 +49,17 @@ All exported functions use the C ABI (`extern "C"`, `#[no_mangle]`) and return a
 
 Polled data is returned as raw OTLP protobuf bytes (the same wire format `opentelemetry-proto` defines), so any caller with standard OTLP protobuf bindings for their language can decode it directly.
 
+### Status codes
+
+The named codes are defined by Rust's `OtelTapStatus` and published for FFI callers in [the C status header](oteltap-core/include/oteltap_status.h). Bindings should read the return value as a signed 32-bit integer and handle unknown values.
+
+| Constant | Value | Meaning |
+|---|---:|---|
+| `OTELTAP_OK` | `0` | Success. For polling, a null buffer and zero length mean no record was returned. |
+| `OTELTAP_START_FAILED` | `-1` | The receiver could not be started. |
+| `OTELTAP_INVALID_HANDLE` | `-2` | No receiver exists for the supplied handle. |
+| `OTELTAP_INVALID_ARGUMENT` | `-3` | A required output pointer was null or a supplied string was not valid UTF-8. |
+
 ### Flags
 
 `flags` is a bitmask passed to `oteltap_start_receiving_http_protobuf`, controlling which signal types get printed to the console as NDJSON, as well as other receiver behavior. Combine values with bitwise OR; pass `0` for the default behavior (no console printing, listen on `127.0.0.1` only).

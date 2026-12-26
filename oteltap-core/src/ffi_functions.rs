@@ -10,7 +10,7 @@ use std::os::raw::c_char;
 use std::sync::atomic::{AtomicU64, Ordering};
 use prost::Message;
 
-use crate::OtelReceiver;
+use crate::{OtelReceiver, OtelTapStatus};
 use crate::ffi_functions_flags::*;
 
 // Atomic counter for generating unique handles for OtelReceivers
@@ -44,22 +44,22 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
 ) -> i32
 {
     if out_handle.is_null() {
-        return -3; // Invalid output pointer
+        return OtelTapStatus::InvalidArgument as i32;
     }
 
     let reemit_traces_to = match unsafe { c_style_string_to_rust_string(reemit_traces_to) } {
         Ok(v) => v,
-        Err(code) => return code,
+        Err(status) => return status as i32,
     };
 
     let reemit_logs_to = match unsafe { c_style_string_to_rust_string(reemit_logs_to) } {
         Ok(v) => v,
-        Err(code) => return code,
+        Err(status) => return status as i32,
     };
 
     let reemit_metrics_to = match unsafe { c_style_string_to_rust_string(reemit_metrics_to) } {
         Ok(v) => v,
-        Err(code) => return code,
+        Err(status) => return status as i32,
     };
 
     // FFI channels
@@ -125,7 +125,7 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
         flags & OTELTAP_LISTEN_ON_ALL_INTERFACES != 0
     ) {
         Ok(receiver) => receiver,
-        Err(_code) => return -1, // Failed to start the receiver
+        Err(_) => return OtelTapStatus::StartFailed as i32,
     };
     OTEL_RECEIVERS.lock().unwrap().insert(handle, Mutex::new(otel_receiver));
 
@@ -136,7 +136,7 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
 
     unsafe { *out_handle = handle };
 
-    0 // Successfully started the receiver
+    OtelTapStatus::Ok as i32
 }
 
 // Stops the OtelTap receiver associated with the given handle, cleaning up resources.
@@ -169,9 +169,9 @@ pub extern "C" fn oteltap_stop_receiving(handle: u64) -> i32 {
             }
         }
 
-        0 // Successfully stopped the receiver
+        OtelTapStatus::Ok as i32
     } else {
-        -2 // Handle not found
+        OtelTapStatus::InvalidHandle as i32
     }
 }
 
@@ -185,7 +185,7 @@ pub extern "C" fn oteltap_poll_trace(
     out_len: *mut usize
 ) -> i32 {
 
-    internal_poll(handle, timeout_ms, out_buf, out_len, &TRACE_BUFS)
+    internal_poll(handle, timeout_ms, out_buf, out_len, &TRACE_BUFS) as i32
 }
 
 // Polls for a log record with a specified timeout in milliseconds.
@@ -198,7 +198,7 @@ pub extern "C" fn oteltap_poll_log(
     out_len: *mut usize
 ) -> i32 {
 
-    internal_poll(handle, timeout_ms, out_buf, out_len, &LOG_BUFS)
+    internal_poll(handle, timeout_ms, out_buf, out_len, &LOG_BUFS) as i32
 }
 
 // Polls for a metric with a specified timeout in milliseconds.
@@ -211,18 +211,18 @@ pub extern "C" fn oteltap_poll_metric(
     out_len: *mut usize
 ) -> i32 {
 
-    internal_poll(handle, timeout_ms, out_buf, out_len, &METRIC_BUFS)
+    internal_poll(handle, timeout_ms, out_buf, out_len, &METRIC_BUFS) as i32
 }
 
 // Converts a C-style null-terminated string to Rust String (which involves copying the data).
-// Returns Ok(None) if the pointer is null, or Err(-3) if the string is not valid UTF-8.
-unsafe fn c_style_string_to_rust_string(cs: *const c_char) -> Result<Option<String>, i32> {
+// A null pointer means the optional string was omitted.
+unsafe fn c_style_string_to_rust_string(cs: *const c_char) -> Result<Option<String>, OtelTapStatus> {
     if cs.is_null() {
         return Ok(None);
     }
     match unsafe { CStr::from_ptr(cs).to_str() } {
         Ok(s) => Ok(Some(s.to_string())),
-        Err(_) => Err(-3),
+        Err(_) => Err(OtelTapStatus::InvalidArgument),
     }
 }
 
@@ -232,17 +232,17 @@ fn internal_poll<T: Message>(
     out_buf: *mut *mut u8,
     out_len: *mut usize,
     bufs: &Mutex<BTreeMap<u64, Mutex<ReceiverAndBuf<T>>>>
-) -> i32 {
+) -> OtelTapStatus {
 
     if out_buf.is_null() || out_len.is_null() {
-        return -3; // Invalid output pointers
+        return OtelTapStatus::InvalidArgument;
     }
 
     let bufs = bufs.lock().unwrap();
     
     let mut buf = match bufs.get(&handle) {
         Some(r) => r.lock().unwrap(),
-        None => return -2, // Handle not found
+        None => return OtelTapStatus::InvalidHandle,
     };
 
     unsafe {
@@ -269,7 +269,7 @@ fn internal_poll<T: Message>(
         } // Channel disconnected
     }
 
-    0 // Successfully returned data or indicated no data available
+    OtelTapStatus::Ok // Successfully returned data or indicated no data available
 }
 
 
