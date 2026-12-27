@@ -172,8 +172,11 @@ impl OtelReceiver {
                 Self::handle_logs(req, logs_senders.clone(), logs_reemitter.clone()).await,
             (&hyper::Method::POST, "/v1/metrics") => 
                 Self::handle_metrics(req, metrics_senders.clone(), metrics_reemitter.clone()).await,
-            _ =>
+            _ => {
+                // Printing, so that a misconfigured exporter (e.g. one using OTLP/gRPC) doesn't fail silently.
+                eprintln!("OtelTap: unsupported request {} {}. Only OTLP/HTTP protobuf POSTs to /v1/traces, /v1/logs and /v1/metrics are supported", req.method(), req.uri().path());
                 Ok(Self::string_response(StatusCode::NOT_FOUND, "Not Found"))
+            }
         }
     }
 
