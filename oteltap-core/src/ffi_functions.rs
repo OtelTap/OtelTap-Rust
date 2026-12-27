@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use opentelemetry_proto::tonic::logs::v1::ResourceLogs;
 use opentelemetry_proto::tonic::trace::v1::ResourceSpans;
-use opentelemetry_proto::tonic::metrics::v1::Metric;
+use opentelemetry_proto::tonic::metrics::v1::ResourceMetrics;
 use std::os::raw::c_char;
 use std::sync::atomic::{AtomicU64, Ordering};
 use prost::Message;
@@ -31,7 +31,7 @@ type BufMap<T> = Mutex<BTreeMap<u64, Arc<Mutex<ReceiverAndBuf<T>>>>>;
 // Separate maps for traces, logs and metrics, with a lock per handle in each map.
 static TRACE_BUFS: BufMap<ResourceSpans> = Mutex::new(BTreeMap::new());
 static LOG_BUFS: BufMap<ResourceLogs> = Mutex::new(BTreeMap::new());
-static METRIC_BUFS: BufMap<Metric> = Mutex::new(BTreeMap::new());
+static METRIC_BUFS: BufMap<ResourceMetrics> = Mutex::new(BTreeMap::new());
 
 // Starts OtelTap receiver on the specified port, expecting http/protobuf format, with optional re-emission endpoints for traces, logs, and metrics.
 // Returns opaque handle to the created receiver via out_handle, or an error code if failed.
@@ -109,7 +109,7 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
         let (metrics_printer_sender, metric_printer_receiver) = mpsc::channel();
         metrics_senders.push(metrics_printer_sender);
 
-        Some(std::thread::spawn(move || print_receiver(metric_printer_receiver, |metric| serde_json::to_string(&metric))))
+        Some(std::thread::spawn(move || print_receiver(metric_printer_receiver, |resource_metrics| serde_json::to_string(&resource_metrics))))
 
     } else {
         None
@@ -216,7 +216,7 @@ pub extern "C" fn oteltap_poll_log(
     internal_poll(handle, timeout_ms, out_buf, out_len, &LOG_BUFS) as i32
 }
 
-// Polls for a metric with a specified timeout in milliseconds.
+// Polls for a ResourceMetrics (metrics grouped with their resource and scopes) with a specified timeout in milliseconds.
 // If received, encodes it into a protobuf byte vector and returns a pointer to it and its length.
 #[unsafe(no_mangle)]
 pub extern "C" fn oteltap_poll_metric(
@@ -309,7 +309,7 @@ mod tests {
     use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
     use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
     use opentelemetry_proto::tonic::logs::v1::{LogRecord, ScopeLogs};
-    use opentelemetry_proto::tonic::metrics::v1::{ResourceMetrics, ScopeMetrics};
+    use opentelemetry_proto::tonic::metrics::v1::{Metric, ScopeMetrics};
     use opentelemetry_proto::tonic::trace::v1::{ScopeSpans, Span};
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -434,7 +434,11 @@ mod tests {
             schema_url: "test schema".into(),
             ..Default::default()
         };
-        let metric = Metric { name: "test metric".into(), ..Default::default() };
+        let resource_metrics = ResourceMetrics {
+            scope_metrics: vec![ScopeMetrics { metrics: vec![Metric { name: "test metric".into(), ..Default::default() }], ..Default::default() }],
+            schema_url: "test schema".into(),
+            ..Default::default()
+        };
 
         // Send one record per signal, nested in resource and scope as OTLP requires.
         let traces = ExportTraceServiceRequest {
@@ -444,17 +448,14 @@ mod tests {
             resource_logs: vec![resource_logs.clone()],
         };
         let metrics = ExportMetricsServiceRequest {
-            resource_metrics: vec![ResourceMetrics {
-                scope_metrics: vec![ScopeMetrics { metrics: vec![metric.clone()], ..Default::default() }],
-                ..Default::default()
-            }],
+            resource_metrics: vec![resource_metrics.clone()],
         };
 
         assert!(post(port, "/v1/traces", &traces.encode_to_vec()).starts_with("HTTP/1.1 200 "));
         assert!(post(port, "/v1/logs", &logs.encode_to_vec()).starts_with("HTTP/1.1 200 "));
         assert!(post(port, "/v1/metrics", &metrics.encode_to_vec()).starts_with("HTTP/1.1 200 "));
 
-        // Traces and logs come back as whole ResourceSpans/ResourceLogs (resource and scopes included), metrics as individual records.
+        // Each signal comes back as a whole ResourceSpans/ResourceLogs/ResourceMetrics, with its resource and scopes included.
         let timeout_ms = TIMEOUT.as_millis() as u64;
 
         let (status, data) = poll(oteltap_poll_trace, handle, timeout_ms);
@@ -467,7 +468,7 @@ mod tests {
 
         let (status, data) = poll(oteltap_poll_metric, handle, timeout_ms);
         assert_eq!(status, OK);
-        assert_eq!(Metric::decode(data.unwrap().as_slice()).unwrap(), metric);
+        assert_eq!(ResourceMetrics::decode(data.unwrap().as_slice()).unwrap(), resource_metrics);
 
         // Once stopped, the handle is gone: stopping or polling it again reports InvalidHandle.
         assert_eq!(oteltap_stop_receiving(handle), OK);
