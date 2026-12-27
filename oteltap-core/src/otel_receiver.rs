@@ -43,9 +43,17 @@ pub struct OtelReceiver {
     // Our own tokio  runtime
     #[allow(dead_code)]
     runtime: Runtime,
+
+    // The port actually listened on (differs from the requested one if port 0 was passed)
+    port: u16,
 }
 
 impl OtelReceiver {
+
+    // Returns the port the receiver actually listens on. Useful when started with port 0 (OS-assigned).
+    pub fn port(&self) -> u16 {
+        self.port
+    }
 
     pub fn start(
         port: u16,
@@ -78,6 +86,7 @@ impl OtelReceiver {
         // Synchronously try to start listening, return an error if it fails (e.g., port already in use)
         let runtime = Runtime::new()?;
         let listener = runtime.block_on(TcpListener::bind(addr))?;
+        let port = listener.local_addr()?.port();
 
         // Serving requests in the thread pool
         runtime.spawn(Self::serve(
@@ -90,7 +99,7 @@ impl OtelReceiver {
             metrics_reemitter.map(Arc::new),
         ));
 
-        Ok(Self { runtime })
+        Ok(Self { runtime, port })
     }
 
     // Serve incoming connections and spawn a new task for each connection

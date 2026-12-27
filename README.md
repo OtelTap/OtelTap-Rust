@@ -43,6 +43,7 @@ All exported functions use the C ABI (`extern "C"`, `#[no_mangle]`) and return a
 |---|---|
 | `oteltap_start_receiving_http_protobuf(port, flags, reemit_traces_to, reemit_logs_to, reemit_metrics_to, out_handle)` | Starts a receiver on `port`. `flags` is a bitmask (see below) controlling console printing. Re-emit arguments are optional (nullable) C strings — a URL per signal type, or `NULL` to skip re-emission for that signal. Writes the new handle to `out_handle`. |
 | `oteltap_stop_receiving(handle)` | Stops the receiver for `handle`, closes the listening socket, and waits for any in-flight printing to finish. |
+| `oteltap_get_port(handle, out_port)` | Writes the port the receiver for `handle` actually listens on to `out_port` (a `uint16_t`). Useful when started with `port` = `0`, letting the OS pick a free port. |
 | `oteltap_poll_trace(handle, timeout_ms, out_buf, out_len)` | Blocks up to `timeout_ms` for the next received `ResourceSpans` (spans grouped with their resource and instrumentation scopes), returned as a protobuf-encoded buffer (`out_buf`/`out_len`). |
 | `oteltap_poll_log(handle, timeout_ms, out_buf, out_len)` | Same as above, for `ResourceLogs` (log records grouped with their resource and instrumentation scopes). |
 | `oteltap_poll_metric(handle, timeout_ms, out_buf, out_len)` | Same as above, for `ResourceMetrics` (metrics grouped with their resource and instrumentation scopes). |

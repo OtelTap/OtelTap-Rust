@@ -191,6 +191,24 @@ pub extern "C" fn oteltap_stop_receiving(handle: u64) -> i32 {
     }
 }
 
+// Returns via out_port the port the receiver associated with the given handle actually listens on.
+// Useful when the receiver was started with port 0, letting the OS choose a free port.
+#[unsafe(no_mangle)]
+pub extern "C" fn oteltap_get_port(handle: u64, out_port: *mut u16) -> i32 {
+
+    if out_port.is_null() {
+        return OtelTapStatus::InvalidArgument as i32;
+    }
+
+    match OTEL_RECEIVERS.lock().unwrap().get(&handle) {
+        Some(receiver) => {
+            unsafe { *out_port = receiver.lock().unwrap().port() };
+            OtelTapStatus::Ok as i32
+        },
+        None => OtelTapStatus::InvalidHandle as i32,
+    }
+}
+
 // Polls for a ResourceSpans (spans grouped with their resource and scopes) with a specified timeout in milliseconds.
 // If received, encodes it into a protobuf byte vector and returns a pointer to it and its length.
 #[unsafe(no_mangle)]
@@ -538,6 +556,26 @@ mod tests {
         assert_eq!(poll(oteltap_poll_trace, handle, 0), (INVALID_HANDLE, None));
         assert_eq!(poll(oteltap_poll_log, handle, 0), (INVALID_HANDLE, None));
         assert_eq!(poll(oteltap_poll_metric, handle, 0), (INVALID_HANDLE, None));
+    }
+
+    #[test]
+    fn get_port_returns_os_assigned_port() {
+
+        // Port 0 lets the OS choose a free port, which get_port then reports.
+        let handle = start(0, 0);
+
+        let mut port = 0;
+        assert_eq!(oteltap_get_port(handle, &mut port), OK);
+        assert_ne!(port, 0);
+
+        // The reported port is the one actually listened on: an empty trace request to it succeeds.
+        let body = ExportTraceServiceRequest::default().encode_to_vec();
+        assert!(post(port, "/v1/traces", &body).starts_with("HTTP/1.1 200 "));
+
+        // A null out_port is rejected, and the port is no longer available once the handle is stopped.
+        assert_eq!(oteltap_get_port(handle, ptr::null_mut()), INVALID_ARGUMENT);
+        assert_eq!(oteltap_stop_receiving(handle), OK);
+        assert_eq!(oteltap_get_port(handle, &mut port), INVALID_HANDLE);
     }
 
     #[test]
