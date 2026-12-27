@@ -9,7 +9,7 @@ use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
-use opentelemetry_proto::tonic::logs::v1::LogRecord;
+use opentelemetry_proto::tonic::logs::v1::ResourceLogs;
 use opentelemetry_proto::tonic::trace::v1::ResourceSpans;
 use opentelemetry_proto::tonic::metrics::v1::Metric;
 use prost::Message;
@@ -45,7 +45,7 @@ impl OtelReceiver {
     pub fn start(
         port: u16,
         traces_senders: Vec<Sender<ResourceSpans>>,
-        logs_senders: Vec<Sender<LogRecord>>,
+        logs_senders: Vec<Sender<ResourceLogs>>,
         metrics_senders: Vec<Sender<Metric>>,
         reemit_traces_to: Option<&str>,
         reemit_logs_to: Option<&str>,
@@ -92,7 +92,7 @@ impl OtelReceiver {
     async fn serve(
         listener: TcpListener,
         traces_senders: Arc<[Sender<ResourceSpans>]>,
-        logs_senders: Arc<[Sender<LogRecord>]>,
+        logs_senders: Arc<[Sender<ResourceLogs>]>,
         metrics_senders: Arc<[Sender<Metric>]>,
         trace_reemitter: Option<Arc<OtelReemitter>>,
         logs_reemitter: Option<Arc<OtelReemitter>>,
@@ -153,7 +153,7 @@ impl OtelReceiver {
     async fn handle(
         req: Request<Incoming>,
         traces_senders: Arc<[Sender<ResourceSpans>]>,
-        logs_senders: Arc<[Sender<LogRecord>]>,
+        logs_senders: Arc<[Sender<ResourceLogs>]>,
         metrics_senders: Arc<[Sender<Metric>]>,
         trace_reemitter: Option<Arc<OtelReemitter>>,
         logs_reemitter: Option<Arc<OtelReemitter>>,
@@ -212,10 +212,10 @@ impl OtelReceiver {
         Ok(Self::message_response(&ExportTraceServiceResponse::default()))
     }
 
-    // Handle incoming log requests, decode the request body, and send the log records to the provided senders
+    // Handle incoming log requests, decode the request body, and send each ResourceLogs to the provided senders
     async fn handle_logs(
         req: Request<Incoming>,
-        senders: Arc<[Sender<LogRecord>]>,
+        senders: Arc<[Sender<ResourceLogs>]>,
         reemitter: Option<Arc<OtelReemitter>>
     ) -> Result<Response<Full<Bytes>>, Infallible> {
 
@@ -233,17 +233,10 @@ impl OtelReceiver {
             }
         };
 
-        let logs: Vec<_> = log_request
-            .resource_logs
-            .iter()
-            .flat_map(|rl| &rl.scope_logs)
-            .flat_map(|sl| &sl.log_records)
-            .collect();
-
-        // Pushing the batch to all senders
-        for log in logs {
+        // Pushing each ResourceLogs (with its resource and scopes intact) to all senders
+        for resource_logs in log_request.resource_logs {
             for sender in senders.iter() {
-                let _ = sender.send(log.clone());
+                let _ = sender.send(resource_logs.clone());
             }
         }
 
@@ -329,7 +322,7 @@ mod tests {
 
     use super::*;
     use opentelemetry_proto::tonic::{
-        logs::v1::{ResourceLogs, ScopeLogs},
+        logs::v1::{LogRecord, ScopeLogs},
         metrics::v1::{ResourceMetrics, ScopeMetrics},
         trace::v1::{ScopeSpans, Span},
     };
@@ -398,7 +391,7 @@ mod tests {
             ..Default::default()
         };
 
-        // Trace subscribers receive whole ResourceSpans, so the schema URL set here must come through intact.
+        // Trace and log subscribers receive whole ResourceSpans/ResourceLogs, so the schema URLs set here must come through intact.
         let resource_spans = ResourceSpans {
             scope_spans: vec![ScopeSpans {
                 spans: vec![span],
@@ -407,19 +400,21 @@ mod tests {
             schema_url: "test schema".into(),
             ..Default::default()
         };
+        let resource_logs = ResourceLogs {
+            scope_logs: vec![ScopeLogs {
+                log_records: vec![log],
+                ..Default::default()
+            }],
+            schema_url: "test schema".into(),
+            ..Default::default()
+        };
         
-        // OTLP nests records under resources and scopes; log and metric subscribers receive individual records.
+        // OTLP nests records under resources and scopes; metric subscribers receive individual records.
         let traces = ExportTraceServiceRequest {
             resource_spans: vec![resource_spans.clone()],
         };
         let logs = ExportLogsServiceRequest {
-            resource_logs: vec![ResourceLogs {
-                scope_logs: vec![ScopeLogs {
-                    log_records: vec![log.clone()],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }],
+            resource_logs: vec![resource_logs.clone()],
         };
         let metrics = ExportMetricsServiceRequest {
             resource_metrics: vec![ResourceMetrics {
@@ -444,7 +439,7 @@ mod tests {
         // A successful HTTP response alone does not prove delivery or fan-out to both trace subscribers.
         assert_eq!(trace_rx.recv_timeout(TIMEOUT).unwrap(), resource_spans);
         assert_eq!(second_trace_rx.recv_timeout(TIMEOUT).unwrap(), resource_spans);
-        assert_eq!(log_rx.recv_timeout(TIMEOUT).unwrap(), log);
+        assert_eq!(log_rx.recv_timeout(TIMEOUT).unwrap(), resource_logs);
         assert_eq!(metric_rx.recv_timeout(TIMEOUT).unwrap(), metric);
     }
 
