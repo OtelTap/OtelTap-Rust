@@ -59,6 +59,7 @@ The named codes are defined by Rust's `OtelTapStatus` and published for FFI call
 | `OTELTAP_START_FAILED` | `-1` | The receiver could not be started. |
 | `OTELTAP_INVALID_HANDLE` | `-2` | No receiver exists for the supplied handle. |
 | `OTELTAP_INVALID_ARGUMENT` | `-3` | A required output pointer was null or a supplied string was not valid UTF-8. |
+| `OTELTAP_PORT_TAKEN` | `-4` | The receiver could not be started because the port is already in use. |
 
 ### Flags
 

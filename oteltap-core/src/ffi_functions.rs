@@ -127,6 +127,7 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
         flags & OTELTAP_LISTEN_ON_ALL_INTERFACES != 0
     ) {
         Ok(receiver) => receiver,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return OtelTapStatus::PortTaken as i32,
         Err(_) => return OtelTapStatus::StartFailed as i32,
     };
     OTEL_RECEIVERS.lock().unwrap().insert(handle, Mutex::new(otel_receiver));
@@ -378,7 +379,7 @@ mod tests {
     use std::time::Instant;
 
     const OK: i32 = OtelTapStatus::Ok as i32;
-    const START_FAILED: i32 = OtelTapStatus::StartFailed as i32;
+    const PORT_TAKEN: i32 = OtelTapStatus::PortTaken as i32;
     const INVALID_HANDLE: i32 = OtelTapStatus::InvalidHandle as i32;
     const INVALID_ARGUMENT: i32 = OtelTapStatus::InvalidArgument as i32;
 
@@ -467,7 +468,7 @@ mod tests {
 
         let mut handle = 0;
         let status = oteltap_start_receiving_http_protobuf(port, 0, ptr::null(), ptr::null(), ptr::null(), &mut handle);
-        assert_eq!(status, START_FAILED);
+        assert_eq!(status, PORT_TAKEN);
     }
 
     #[test]

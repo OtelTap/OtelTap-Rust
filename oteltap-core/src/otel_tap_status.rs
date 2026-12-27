@@ -6,4 +6,5 @@ pub enum OtelTapStatus {
     StartFailed = -1,
     InvalidHandle = -2,
     InvalidArgument = -3,
+    PortTaken = -4,
 }
