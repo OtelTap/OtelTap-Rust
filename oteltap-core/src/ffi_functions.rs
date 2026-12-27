@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use opentelemetry_proto::tonic::logs::v1::LogRecord;
-use opentelemetry_proto::tonic::trace::v1::Span;
+use opentelemetry_proto::tonic::trace::v1::ResourceSpans;
 use opentelemetry_proto::tonic::metrics::v1::Metric;
 use std::os::raw::c_char;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,7 +29,7 @@ pub(crate) struct ReceiverAndBuf<T> {
 type BufMap<T> = Mutex<BTreeMap<u64, Arc<Mutex<ReceiverAndBuf<T>>>>>;
 
 // Separate maps for traces, logs and metrics, with a lock per handle in each map.
-static TRACE_BUFS: BufMap<Span> = Mutex::new(BTreeMap::new());
+static TRACE_BUFS: BufMap<ResourceSpans> = Mutex::new(BTreeMap::new());
 static LOG_BUFS: BufMap<LogRecord> = Mutex::new(BTreeMap::new());
 static METRIC_BUFS: BufMap<Metric> = Mutex::new(BTreeMap::new());
 
@@ -83,7 +83,7 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
         let (traces_printer_sender, trace_printer_receiver) = mpsc::channel();
         traces_senders.push(traces_printer_sender);
 
-        Some(std::thread::spawn(move || print_receiver(trace_printer_receiver, |span| serde_json::to_string(&span))))
+        Some(std::thread::spawn(move || print_receiver(trace_printer_receiver, |resource_spans| serde_json::to_string(&resource_spans))))
 
     } else {
         None
@@ -190,7 +190,7 @@ pub extern "C" fn oteltap_stop_receiving(handle: u64) -> i32 {
     }
 }
 
-// Polls for a trace span with a specified timeout in milliseconds.
+// Polls for a ResourceSpans (spans grouped with their resource and scopes) with a specified timeout in milliseconds.
 // If received, encodes it into a protobuf byte vector and returns a pointer to it and its length.
 #[unsafe(no_mangle)]
 pub extern "C" fn oteltap_poll_trace(
@@ -310,7 +310,7 @@ mod tests {
     use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
     use opentelemetry_proto::tonic::logs::v1::{ResourceLogs, ScopeLogs};
     use opentelemetry_proto::tonic::metrics::v1::{ResourceMetrics, ScopeMetrics};
-    use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, ScopeSpans};
+    use opentelemetry_proto::tonic::trace::v1::{ScopeSpans, Span};
     use std::io::{Read, Write};
     use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::ptr;
@@ -424,16 +424,17 @@ mod tests {
         let mut buf = ptr::null_mut();
         assert_eq!(oteltap_poll_trace(handle, 0, &mut buf, ptr::null_mut()), INVALID_ARGUMENT);
 
-        let span = Span { name: "test span".into(), ..Default::default() };
+        let resource_spans = ResourceSpans {
+            scope_spans: vec![ScopeSpans { spans: vec![Span { name: "test span".into(), ..Default::default() }], ..Default::default() }],
+            schema_url: "test schema".into(),
+            ..Default::default()
+        };
         let log = LogRecord { severity_text: "INFO".into(), ..Default::default() };
         let metric = Metric { name: "test metric".into(), ..Default::default() };
 
         // Send one record per signal, nested in resource and scope as OTLP requires.
         let traces = ExportTraceServiceRequest {
-            resource_spans: vec![ResourceSpans {
-                scope_spans: vec![ScopeSpans { spans: vec![span.clone()], ..Default::default() }],
-                ..Default::default()
-            }],
+            resource_spans: vec![resource_spans.clone()],
         };
         let logs = ExportLogsServiceRequest {
             resource_logs: vec![ResourceLogs {
@@ -452,12 +453,12 @@ mod tests {
         assert!(post(port, "/v1/logs", &logs.encode_to_vec()).starts_with("HTTP/1.1 200 "));
         assert!(post(port, "/v1/metrics", &metrics.encode_to_vec()).starts_with("HTTP/1.1 200 "));
 
-        // Each signal is polled from its own channel and comes back as a protobuf-encoded record.
+        // Traces come back as whole ResourceSpans (resource and scopes included), logs and metrics as individual records.
         let timeout_ms = TIMEOUT.as_millis() as u64;
 
         let (status, data) = poll(oteltap_poll_trace, handle, timeout_ms);
         assert_eq!(status, OK);
-        assert_eq!(Span::decode(data.unwrap().as_slice()).unwrap(), span);
+        assert_eq!(ResourceSpans::decode(data.unwrap().as_slice()).unwrap(), resource_spans);
 
         let (status, data) = poll(oteltap_poll_log, handle, timeout_ms);
         assert_eq!(status, OK);

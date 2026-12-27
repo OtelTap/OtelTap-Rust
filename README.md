@@ -43,7 +43,7 @@ All exported functions use the C ABI (`extern "C"`, `#[no_mangle]`) and return a
 |---|---|
 | `oteltap_start_receiving_http_protobuf(port, flags, reemit_traces_to, reemit_logs_to, reemit_metrics_to, out_handle)` | Starts a receiver on `port`. `flags` is a bitmask (see below) controlling console printing. Re-emit arguments are optional (nullable) C strings — a URL per signal type, or `NULL` to skip re-emission for that signal. Writes the new handle to `out_handle`. |
 | `oteltap_stop_receiving(handle)` | Stops the receiver for `handle`, closes the listening socket, and waits for any in-flight printing to finish. |
-| `oteltap_poll_trace(handle, timeout_ms, out_buf, out_len)` | Blocks up to `timeout_ms` for the next received `Span`, returned as a protobuf-encoded buffer (`out_buf`/`out_len`). |
+| `oteltap_poll_trace(handle, timeout_ms, out_buf, out_len)` | Blocks up to `timeout_ms` for the next received `ResourceSpans` (spans grouped with their resource and instrumentation scopes), returned as a protobuf-encoded buffer (`out_buf`/`out_len`). |
 | `oteltap_poll_log(handle, timeout_ms, out_buf, out_len)` | Same as above, for `LogRecord`. |
 | `oteltap_poll_metric(handle, timeout_ms, out_buf, out_len)` | Same as above, for `Metric`. |
 
@@ -66,7 +66,7 @@ The named codes are defined by Rust's `OtelTapStatus` and published for FFI call
 
 | Constant | Value | Effect |
 |---|---|---|
-| `OTELTAP_PRINT_TRACES_AS_NDJSON` | `1 << 0` | Print each received span as one NDJSON line. |
+| `OTELTAP_PRINT_TRACES_AS_NDJSON` | `1 << 0` | Print each received `ResourceSpans` as one NDJSON line. |
 | `OTELTAP_PRINT_LOGS_AS_NDJSON` | `1 << 1` | Print each received log record as one NDJSON line. |
 | `OTELTAP_PRINT_METRICS_AS_NDJSON` | `1 << 2` | Print each received metric as one NDJSON line. |
 | `OTELTAP_LISTEN_ON_ALL_INTERFACES` | `1 << 8` | Bind the receiver to `0.0.0.0:<port>` (all network interfaces) instead of the default `127.0.0.1:<port>`. |
