@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use opentelemetry_proto::tonic::logs::v1::LogRecord;
 use opentelemetry_proto::tonic::trace::v1::Span;
@@ -26,10 +26,12 @@ pub(crate) struct ReceiverAndBuf<T> {
     print_thread: Option<std::thread::JoinHandle<()>>,
 }
 
-// Separate mutexes for traces, logs and metrics, so that we can poll them independently.
-static TRACE_BUFS: Mutex<BTreeMap<u64, Mutex<ReceiverAndBuf<Span>>>> = Mutex::new(BTreeMap::new());
-static LOG_BUFS: Mutex<BTreeMap<u64, Mutex<ReceiverAndBuf<LogRecord>>>> = Mutex::new(BTreeMap::new());
-static METRIC_BUFS: Mutex<BTreeMap<u64, Mutex<ReceiverAndBuf<Metric>>>> = Mutex::new(BTreeMap::new());
+type BufMap<T> = Mutex<BTreeMap<u64, Arc<Mutex<ReceiverAndBuf<T>>>>>;
+
+// Separate maps for traces, logs and metrics, with a lock per handle in each map.
+static TRACE_BUFS: BufMap<Span> = Mutex::new(BTreeMap::new());
+static LOG_BUFS: BufMap<LogRecord> = Mutex::new(BTreeMap::new());
+static METRIC_BUFS: BufMap<Metric> = Mutex::new(BTreeMap::new());
 
 // Starts OtelTap receiver on the specified port, expecting http/protobuf format, with optional re-emission endpoints for traces, logs, and metrics.
 // Returns opaque handle to the created receiver via out_handle, or an error code if failed.
@@ -130,9 +132,9 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
     OTEL_RECEIVERS.lock().unwrap().insert(handle, Mutex::new(otel_receiver));
 
     // Storing buffers, receivers, and printer threads in the global maps
-    TRACE_BUFS.lock().unwrap().insert(handle, Mutex::new(ReceiverAndBuf { receiver: trace_receiver, buf: None, print_thread: print_traces_thread }));
-    LOG_BUFS.lock().unwrap().insert(handle, Mutex::new(ReceiverAndBuf { receiver: log_receiver, buf: None, print_thread: print_logs_thread }));
-    METRIC_BUFS.lock().unwrap().insert(handle, Mutex::new(ReceiverAndBuf { receiver: metric_receiver, buf: None, print_thread: print_metrics_thread }));
+    TRACE_BUFS.lock().unwrap().insert(handle, Arc::new(Mutex::new(ReceiverAndBuf { receiver: trace_receiver, buf: None, print_thread: print_traces_thread })));
+    LOG_BUFS.lock().unwrap().insert(handle, Arc::new(Mutex::new(ReceiverAndBuf { receiver: log_receiver, buf: None, print_thread: print_logs_thread })));
+    METRIC_BUFS.lock().unwrap().insert(handle, Arc::new(Mutex::new(ReceiverAndBuf { receiver: metric_receiver, buf: None, print_thread: print_metrics_thread })));
 
     unsafe { *out_handle = handle };
 
@@ -143,26 +145,39 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
 #[unsafe(no_mangle)]
 pub extern "C" fn oteltap_stop_receiving(handle: u64) -> i32 {
 
-    let mut receivers = OTEL_RECEIVERS.lock().unwrap();
-    if receivers.remove(&handle).is_some() {
-        
-        // Receiver is stopped by now. Joining printer threads.
+    let receiver = OTEL_RECEIVERS.lock().unwrap().remove(&handle);
+    if let Some(receiver) = receiver {
 
+        // Remove the poll entries first, so that polls arriving from now on get InvalidHandle.
+        // Entries are removed one signal at a time, so e.g. a trace poll may already get InvalidHandle
+        // while a log poll on the same handle still finds its entry.
+        // Polls that have already found their entry keep it alive via their Arc clone. They may still
+        // return queued (or, until the receiver is dropped, newly arrived) data, and if the channel is empty
+        // they block until the drop below disconnects it (or until their timeout), then return Ok with no data.
         let trace_buf = TRACE_BUFS.lock().unwrap().remove(&handle);
+        let log_buf = LOG_BUFS.lock().unwrap().remove(&handle);
+        let metric_buf = METRIC_BUFS.lock().unwrap().remove(&handle);
+
+        // Disconnect the senders before locking any poll entry or joining printer threads.
+        // A poll blocked on an empty channel holds its entry's lock; disconnecting wakes it up,
+        // so the locks below don't have to wait for that poll's full timeout.
+        drop(receiver);
+
+        // Any data still queued in the removed channels is discarded once the last Arc to each entry is dropped.
+        // That also frees the buffer from the entry's last successful poll, invalidating the pointer returned to the caller.
+
         if let Some(t) = trace_buf {
             if let Some(print_thread) = t.lock().unwrap().print_thread.take() {
                 let _ = print_thread.join();
             }
         }
 
-        let log_buf = LOG_BUFS.lock().unwrap().remove(&handle);
         if let Some(l) = log_buf {
             if let Some(print_thread) = l.lock().unwrap().print_thread.take() {
                 let _ = print_thread.join();
             }
         }
 
-        let metric_buf = METRIC_BUFS.lock().unwrap().remove(&handle);
         if let Some(m) = metric_buf {
             if let Some(print_thread) = m.lock().unwrap().print_thread.take() {
                 let _ = print_thread.join();
@@ -231,19 +246,19 @@ fn internal_poll<T: Message>(
     timeout_ms: u64,
     out_buf: *mut *mut u8,
     out_len: *mut usize,
-    bufs: &Mutex<BTreeMap<u64, Mutex<ReceiverAndBuf<T>>>>
+    bufs: &BufMap<T>
 ) -> OtelTapStatus {
 
     if out_buf.is_null() || out_len.is_null() {
         return OtelTapStatus::InvalidArgument;
     }
 
-    let bufs = bufs.lock().unwrap();
-    
-    let mut buf = match bufs.get(&handle) {
-        Some(r) => r.lock().unwrap(),
-        None => return OtelTapStatus::InvalidHandle,
+    // Release the map lock before waiting for this handle's entry or channel.
+    let entry = bufs.lock().unwrap().get(&handle).cloned();
+    let Some(entry) = entry else {
+        return OtelTapStatus::InvalidHandle;
     };
+    let mut buf = entry.lock().unwrap();
 
     unsafe {
         *out_len = 0;
