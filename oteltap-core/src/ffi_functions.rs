@@ -109,7 +109,7 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
         let (sender, receiver) = mpsc::channel();
         metrics_senders.push(sender);
 
-        Some(std::thread::spawn(move || print_receiver(receiver, |metrics| serde_json::to_string(&metrics))))
+        Some(std::thread::spawn(move || print_receiver(receiver, resource_metrics_to_ndjson)))
 
     } else {
         None
@@ -336,6 +336,26 @@ fn resource_logs_to_ndjson(resource_logs: &ResourceLogs) -> Result<String, serde
         for log in &scope_logs.log_records {
             let log = serde_json::to_value(log)?;
             lines.push(serde_json::json!({ "resource": resource, "scope": scope, "log": log }).to_string());
+        }
+    }
+
+    Ok(lines.join("\n"))
+}
+
+// Flattens a ResourceMetrics into one NDJSON line per metric: {"resource":...,"scope":...,"metric":...}.
+// Same rationale as for spans: self-contained, greppable lines that stay short regardless of batch size.
+fn resource_metrics_to_ndjson(resource_metrics: &ResourceMetrics) -> Result<String, serde_json::Error> {
+
+    let resource = serde_json::to_value(&resource_metrics.resource)?;
+
+    let mut lines = Vec::new();
+    for scope_metrics in &resource_metrics.scope_metrics {
+
+        let scope = serde_json::to_value(&scope_metrics.scope)?;
+
+        for metric in &scope_metrics.metrics {
+            let metric = serde_json::to_value(metric)?;
+            lines.push(serde_json::json!({ "resource": resource, "scope": scope, "metric": metric }).to_string());
         }
     }
 

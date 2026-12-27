@@ -68,7 +68,7 @@ The named codes are defined by Rust's `OtelTapStatus` and published for FFI call
 |---|---|---|
 | `OTELTAP_PRINT_TRACES_AS_NDJSON` | `1 << 0` | Print each received span as one NDJSON line, together with its resource and instrumentation scope: `{"resource":...,"scope":...,"span":...}`. |
 | `OTELTAP_PRINT_LOGS_AS_NDJSON` | `1 << 1` | Print each received log record as one NDJSON line, together with its resource and instrumentation scope: `{"resource":...,"scope":...,"log":...}`. |
-| `OTELTAP_PRINT_METRICS_AS_NDJSON` | `1 << 2` | Print each received `ResourceMetrics` as one NDJSON line. |
+| `OTELTAP_PRINT_METRICS_AS_NDJSON` | `1 << 2` | Print each received metric as one NDJSON line, together with its resource and instrumentation scope: `{"resource":...,"scope":...,"metric":...}`. |
 | `OTELTAP_LISTEN_ON_ALL_INTERFACES` | `1 << 8` | Bind the receiver to `0.0.0.0:<port>` (all network interfaces) instead of the default `127.0.0.1:<port>`. |
 
 These constants are defined in `src/ffi_functions_flags.rs` and are reserved as a growing, extensible bitset — future flags (e.g. printing traces as human-readable Gantt charts) can be added as new bits without breaking existing callers or changing the function signature.
