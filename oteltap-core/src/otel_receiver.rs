@@ -1,9 +1,10 @@
-use std::io::{Error, ErrorKind};
+use std::io::{Error, ErrorKind, Read};
 use std::sync::{Arc};
 use std::sync::mpsc::Sender;
 use std::{convert::Infallible, net::SocketAddr};
 
 use http_body_util::{BodyExt, Full};
+use flate2::read::GzDecoder;
 use hyper::{Request, Response, StatusCode};
 use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
@@ -30,6 +31,10 @@ use opentelemetry_proto::tonic::collector::metrics::v1::{
 };
 
 use crate::otel_reemitter::OtelReemitter;
+
+// Upper bound for a gzip-decompressed request body, protecting against decompression bombs.
+// Protobuf messages are limited to 2 GiB, so no valid OTLP request can exceed this.
+const MAX_DECOMPRESSED_BODY_SIZE: u64 = 2 * 1024 * 1024 * 1024;
 
 // Embedded OTLP receiver. Listens for http/protobuf requests on a given port and forwards telemetry data to the provided senders.
 // Optionally, re-emits the data to another endpoint.
@@ -172,6 +177,45 @@ impl OtelReceiver {
         }
     }
 
+    // Reads the whole request body, decompressing it if it was sent with Content-Encoding: gzip
+    // (OTLP/HTTP servers must accept both uncompressed and gzip-compressed requests).
+    async fn read_body(req: Request<Incoming>) -> Result<Bytes, Response<Full<Bytes>>> {
+
+        let encoding = req.headers()
+            .get(hyper::header::CONTENT_ENCODING)
+            .map(|v| v.to_str().unwrap_or_default().trim().to_ascii_lowercase());
+
+        let gzipped = match encoding.as_deref() {
+            None | Some("") | Some("identity") => false,
+            Some("gzip") => true,
+            Some(other) => {
+                return Err(Self::string_response(
+                    StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                    &format!("Unsupported Content-Encoding: {other}. Supported: gzip, identity")));
+            }
+        };
+
+        let body = match req.collect().await {
+            Ok(c) => c.to_bytes(),
+            Err(_) => {
+                return Err(Self::string_response(StatusCode::BAD_REQUEST, "Failed to read request body"));
+            }
+        };
+
+        if !gzipped {
+            return Ok(body);
+        }
+
+        // Capping the output, so that a small compressed body can't expand into unbounded memory.
+        // A body cut off at the cap fails protobuf decoding at the next step.
+        let mut decompressed = Vec::new();
+        if GzDecoder::new(&body[..]).take(MAX_DECOMPRESSED_BODY_SIZE).read_to_end(&mut decompressed).is_err() {
+            return Err(Self::string_response(StatusCode::BAD_REQUEST, "Failed to decompress request body"));
+        }
+
+        Ok(Bytes::from(decompressed))
+    }
+
     // Handle incoming trace requests, decode the request body, and send each ResourceSpans to the provided senders
     async fn handle_traces(
         req: Request<Incoming>,
@@ -179,11 +223,9 @@ impl OtelReceiver {
         reemitter: Option<Arc<OtelReemitter>>
     ) -> Result<Response<Full<Bytes>>, Infallible> {
 
-        let request_bytes = match req.collect().await {
-            Ok(c) => c.to_bytes(),
-            Err(_) => {
-                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to read trace request body"));
-            }
+        let request_bytes = match Self::read_body(req).await {
+            Ok(b) => b,
+            Err(response) => return Ok(response),
         };
 
         let trace_request = match ExportTraceServiceRequest::decode(request_bytes.clone()) {
@@ -219,11 +261,9 @@ impl OtelReceiver {
         reemitter: Option<Arc<OtelReemitter>>
     ) -> Result<Response<Full<Bytes>>, Infallible> {
 
-        let request_bytes = match req.collect().await {
-            Ok(c) => c.to_bytes(),
-            Err(_) => {
-                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to read log request body"));
-            }
+        let request_bytes = match Self::read_body(req).await {
+            Ok(b) => b,
+            Err(response) => return Ok(response),
         };
 
         let log_request = match ExportLogsServiceRequest::decode(request_bytes.clone()) {
@@ -259,11 +299,9 @@ impl OtelReceiver {
         reemitter: Option<Arc<OtelReemitter>>
     ) -> Result<Response<Full<Bytes>>, Infallible> {
 
-        let request_bytes = match req.collect().await {
-            Ok(c) => c.to_bytes(),
-            Err(_) => {
-                return Ok(Self::string_response(StatusCode::BAD_REQUEST, "Failed to read metric request body"));
-            }
+        let request_bytes = match Self::read_body(req).await {
+            Ok(b) => b,
+            Err(response) => return Ok(response),
         };
 
         let metric_request = match ExportMetricsServiceRequest::decode(request_bytes.clone()) {
@@ -329,6 +367,12 @@ mod tests {
     // Send a raw HTTP/1.1 request and return the full response for status, header, and body assertions.
     fn request(port: u16, method: &str, path: &str, body: &[u8]) -> String {
 
+        request_with_headers(port, method, path, "", body)
+    }
+
+    // Same as request(), with extra raw header lines (each ending with \r\n) added to the request.
+    fn request_with_headers(port: u16, method: &str, path: &str, extra_headers: &str, body: &[u8]) -> String {
+
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
         let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT).unwrap();
         stream.set_read_timeout(Some(TIMEOUT)).unwrap();
@@ -336,7 +380,7 @@ mod tests {
 
         write!(
             stream,
-            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-protobuf\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
             body.len(),
         )
         .unwrap();
@@ -474,6 +518,45 @@ mod tests {
             let response = request(port, method, path, &[]);
             assert!(response.starts_with("HTTP/1.1 404 "), "{method} {path}: {response}");
         }
+    }
+
+    #[test]
+    fn accepts_gzip_and_rejects_unsupported_encodings() {
+
+        let (trace_tx, trace_rx) = channel();
+        let port = 4324;
+        let _receiver =
+            OtelReceiver::start(port, vec![trace_tx], vec![], vec![], None, None, None, false).unwrap();
+
+        let resource_spans = ResourceSpans {
+            scope_spans: vec![ScopeSpans {
+                spans: vec![Span { name: "gzipped span".into(), ..Default::default() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let body = ExportTraceServiceRequest { resource_spans: vec![resource_spans.clone()] }.encode_to_vec();
+
+        // Compress the body the way OTLP exporters do with gzip compression enabled.
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&body).unwrap();
+        let gzipped = encoder.finish().unwrap();
+
+        // A gzip body is decompressed before decoding and delivered like an uncompressed one.
+        let response = request_with_headers(port, "POST", "/v1/traces", "Content-Encoding: gzip\r\n", &gzipped);
+        assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+        assert_eq!(trace_rx.recv_timeout(TIMEOUT).unwrap(), resource_spans);
+
+        // A body claiming gzip that isn't valid gzip is a client error.
+        let response = request_with_headers(port, "POST", "/v1/traces", "Content-Encoding: gzip\r\n", &body);
+        assert!(response.starts_with("HTTP/1.1 400 "), "{response}");
+
+        // Encodings other than gzip/identity are rejected with 415 instead of failing protobuf decoding.
+        let response = request_with_headers(port, "POST", "/v1/traces", "Content-Encoding: br\r\n", &body);
+        assert!(response.starts_with("HTTP/1.1 415 "), "{response}");
+
+        // Rejected requests must not produce records for subscribers.
+        assert_eq!(trace_rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
     }
 
     #[tokio::test]

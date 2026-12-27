@@ -21,3 +21,4 @@ opentelemetry-proto = { version = "0.32", default-features = false, features = [
 prost = "0.14.4"
 serde_json = { version = "1", features = ["preserve_order"] }
 reqwest = { version = "0.12", default-features = false }
+flate2 = "1.1.11"

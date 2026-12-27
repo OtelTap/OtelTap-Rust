@@ -33,7 +33,7 @@ OtelTap does all of this in a single embeddable component:
 
 Each receiver listens on `127.0.0.1:<port>` by default (or `0.0.0.0:<port>`, all interfaces, if the `OTELTAP_LISTEN_ON_ALL_INTERFACES` flag is set) for standard OTLP/HTTP protobuf requests (`/v1/traces`, `/v1/logs`, `/v1/metrics`), decodes them, and fans each item out three ways: into a channel polled via FFI, to a background NDJSON printer thread, and (optionally, per signal type) to another OTLP/HTTP endpoint for re-emission. An opaque `u64` handle identifies each running receiver, so one process can host multiple independent taps.
 
-> **Note:** only the **OTLP/HTTP protobuf** transport is supported (`Content-Type: application/x-protobuf`) — this is the recommended encoding for OTLP over HTTP (the OTLP spec treats HTTP/JSON as debug-only). OTLP/gRPC is not implemented.
+> **Note:** only the **OTLP/HTTP protobuf** transport is supported (`Content-Type: application/x-protobuf`) — this is the recommended encoding for OTLP over HTTP (the OTLP spec treats HTTP/JSON as debug-only). OTLP/gRPC is not implemented. Request bodies may be uncompressed or gzip-compressed (`Content-Encoding: gzip`); other encodings are rejected with `415 Unsupported Media Type`.
 
 ## FFI surface
 
