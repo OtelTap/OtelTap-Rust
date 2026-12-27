@@ -300,3 +300,198 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+
+    use super::*;
+    use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
+    use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
+    use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
+    use opentelemetry_proto::tonic::logs::v1::{ResourceLogs, ScopeLogs};
+    use opentelemetry_proto::tonic::metrics::v1::{ResourceMetrics, ScopeMetrics};
+    use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, ScopeSpans};
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpListener, TcpStream};
+    use std::ptr;
+    use std::time::Instant;
+
+    const OK: i32 = OtelTapStatus::Ok as i32;
+    const START_FAILED: i32 = OtelTapStatus::StartFailed as i32;
+    const INVALID_HANDLE: i32 = OtelTapStatus::InvalidHandle as i32;
+    const INVALID_ARGUMENT: i32 = OtelTapStatus::InvalidArgument as i32;
+
+    const TIMEOUT: Duration = Duration::from_secs(5);
+
+    // Signature shared by oteltap_poll_trace, oteltap_poll_log and oteltap_poll_metric.
+    type PollFn = extern "C" fn(u64, u64, *mut *mut u8, *mut usize) -> i32;
+
+    // Starts a receiver on the given port without re-emission, asserting success and returning its handle.
+    fn start(port: u16, flags: u32) -> u64 {
+
+        let mut handle = 0;
+        let status = oteltap_start_receiving_http_protobuf(port, flags, ptr::null(), ptr::null(), ptr::null(), &mut handle);
+        assert_eq!(status, OK);
+
+        handle
+    }
+
+    // Polls like a foreign caller would: copies the Rust-owned buffer right away, since it's only valid until the next poll or stop.
+    // Returns the status and the copied bytes, or None if no data was available.
+    fn poll(poll_fn: PollFn, handle: u64, timeout_ms: u64) -> (i32, Option<Vec<u8>>) {
+
+        let mut buf = ptr::null_mut();
+        let mut len = 0;
+        let status = poll_fn(handle, timeout_ms, &mut buf, &mut len);
+
+        let data = if buf.is_null() {
+            None
+        } else {
+            Some(unsafe { std::slice::from_raw_parts(buf, len) }.to_vec())
+        };
+
+        (status, data)
+    }
+
+    // POSTs a protobuf body to the receiver over raw HTTP/1.1 and returns the full response.
+    fn post(port: u16, path: &str, body: &[u8]) -> String {
+
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let mut stream = TcpStream::connect_timeout(&addr, TIMEOUT).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+
+        write!(
+            stream,
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len(),
+        )
+        .unwrap();
+        stream.write_all(body).unwrap();
+
+        // Connection: close makes EOF mark the end of the response.
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+
+        response
+    }
+
+    #[test]
+    fn start_rejects_invalid_arguments() {
+
+        // A null out_handle leaves nowhere to return the handle.
+        let status = oteltap_start_receiving_http_protobuf(4318, 0, ptr::null(), ptr::null(), ptr::null(), ptr::null_mut());
+        assert_eq!(status, INVALID_ARGUMENT);
+
+        // Re-emission endpoints must be valid UTF-8. This fails before any port is bound.
+        let invalid_utf8 = b"\xff\0";
+        let mut handle = 0;
+        let status = oteltap_start_receiving_http_protobuf(
+            4318,
+            0,
+            ptr::null(),
+            invalid_utf8.as_ptr() as *const c_char,
+            ptr::null(),
+            &mut handle,
+        );
+        assert_eq!(status, INVALID_ARGUMENT);
+        assert_eq!(handle, 0, "out_handle must not be written on failure");
+    }
+
+    #[test]
+    fn start_fails_when_port_is_taken() {
+
+        // Take the port first, so that the receiver can't bind to it.
+        let port = 4321;
+        let _occupied = TcpListener::bind(("127.0.0.1", port)).unwrap();
+
+        let mut handle = 0;
+        let status = oteltap_start_receiving_http_protobuf(port, 0, ptr::null(), ptr::null(), ptr::null(), &mut handle);
+        assert_eq!(status, START_FAILED);
+    }
+
+    #[test]
+    fn polls_received_telemetry_and_rejects_stopped_handle() {
+
+        let port = 4322;
+        let handle = start(port, 0);
+
+        // Nothing has been received yet, so a poll returns Ok with no data instead of an error.
+        assert_eq!(poll(oteltap_poll_trace, handle, 0), (OK, None));
+
+        // Null output pointers are rejected even for a valid handle.
+        let mut len = 0;
+        assert_eq!(oteltap_poll_trace(handle, 0, ptr::null_mut(), &mut len), INVALID_ARGUMENT);
+        let mut buf = ptr::null_mut();
+        assert_eq!(oteltap_poll_trace(handle, 0, &mut buf, ptr::null_mut()), INVALID_ARGUMENT);
+
+        let span = Span { name: "test span".into(), ..Default::default() };
+        let log = LogRecord { severity_text: "INFO".into(), ..Default::default() };
+        let metric = Metric { name: "test metric".into(), ..Default::default() };
+
+        // Send one record per signal, nested in resource and scope as OTLP requires.
+        let traces = ExportTraceServiceRequest {
+            resource_spans: vec![ResourceSpans {
+                scope_spans: vec![ScopeSpans { spans: vec![span.clone()], ..Default::default() }],
+                ..Default::default()
+            }],
+        };
+        let logs = ExportLogsServiceRequest {
+            resource_logs: vec![ResourceLogs {
+                scope_logs: vec![ScopeLogs { log_records: vec![log.clone()], ..Default::default() }],
+                ..Default::default()
+            }],
+        };
+        let metrics = ExportMetricsServiceRequest {
+            resource_metrics: vec![ResourceMetrics {
+                scope_metrics: vec![ScopeMetrics { metrics: vec![metric.clone()], ..Default::default() }],
+                ..Default::default()
+            }],
+        };
+
+        assert!(post(port, "/v1/traces", &traces.encode_to_vec()).starts_with("HTTP/1.1 200 "));
+        assert!(post(port, "/v1/logs", &logs.encode_to_vec()).starts_with("HTTP/1.1 200 "));
+        assert!(post(port, "/v1/metrics", &metrics.encode_to_vec()).starts_with("HTTP/1.1 200 "));
+
+        // Each signal is polled from its own channel and comes back as a protobuf-encoded record.
+        let timeout_ms = TIMEOUT.as_millis() as u64;
+
+        let (status, data) = poll(oteltap_poll_trace, handle, timeout_ms);
+        assert_eq!(status, OK);
+        assert_eq!(Span::decode(data.unwrap().as_slice()).unwrap(), span);
+
+        let (status, data) = poll(oteltap_poll_log, handle, timeout_ms);
+        assert_eq!(status, OK);
+        assert_eq!(LogRecord::decode(data.unwrap().as_slice()).unwrap(), log);
+
+        let (status, data) = poll(oteltap_poll_metric, handle, timeout_ms);
+        assert_eq!(status, OK);
+        assert_eq!(Metric::decode(data.unwrap().as_slice()).unwrap(), metric);
+
+        // Once stopped, the handle is gone: stopping or polling it again reports InvalidHandle.
+        assert_eq!(oteltap_stop_receiving(handle), OK);
+        assert_eq!(oteltap_stop_receiving(handle), INVALID_HANDLE);
+        assert_eq!(poll(oteltap_poll_trace, handle, 0), (INVALID_HANDLE, None));
+        assert_eq!(poll(oteltap_poll_log, handle, 0), (INVALID_HANDLE, None));
+        assert_eq!(poll(oteltap_poll_metric, handle, 0), (INVALID_HANDLE, None));
+    }
+
+    #[test]
+    fn stop_wakes_pending_poll_and_joins_printer_threads() {
+
+        // Printer flags make stop also join the NDJSON printer threads.
+        let flags = OTELTAP_PRINT_TRACES_AS_NDJSON | OTELTAP_PRINT_LOGS_AS_NDJSON | OTELTAP_PRINT_METRICS_AS_NDJSON;
+        let handle = start(4323, flags);
+
+        // Block a poll on the empty log channel with a timeout far longer than the test should take.
+        let pending_poll = std::thread::spawn(move || poll(oteltap_poll_log, handle, 60_000));
+
+        // Give the poll time to find its entry and start waiting before stopping.
+        std::thread::sleep(Duration::from_millis(500));
+
+        // Stopping disconnects the channel, which wakes the poll instead of waiting out its timeout.
+        let started = Instant::now();
+        assert_eq!(oteltap_stop_receiving(handle), OK);
+        assert_eq!(pending_poll.join().unwrap(), (OK, None));
+        assert!(started.elapsed() < TIMEOUT, "stop waited for the pending poll's timeout");
+    }
+}
