@@ -27,7 +27,7 @@ OtelTap does all of this in a single embeddable component:
 - **Receives** OTLP/HTTP (protobuf) traces, logs, and metrics on a local port.
 - **Exposes them via a C-compatible FFI**, so tests written in Python, Node.js, Java, .NET, Go, etc. can poll for received spans/logs/metrics (grouped with their resource and instrumentation scopes) by handle — no Rust required on the caller's side.
 - **Prints incoming telemetry to the console as NDJSON**, one compact JSON object per line — handy for humans, CI logs, and AI coding agents ("copilots") tailing test output.
-- **Re-emits** everything it receives to another OTLP/HTTP endpoint, so your usual pipelines/visualizers keep working unmodified while the tap is attached.
+- **Re-emits** everything it receives to another OTLP/HTTP endpoint, together with the original request headers (e.g. auth), so your usual pipelines/visualizers keep working unmodified while the tap is attached.
 
 ## How it works
 

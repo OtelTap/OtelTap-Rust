@@ -235,6 +235,9 @@ impl OtelReceiver {
         reemitter: Option<Arc<OtelReemitter>>
     ) -> Result<Response<Full<Bytes>>, Infallible> {
 
+        // Captured before read_body() consumes the request, to be re-emitted along with the body.
+        let headers = req.headers().clone();
+
         let request_bytes = match Self::read_body(req).await {
             Ok(b) => b,
             Err(response) => return Ok(response),
@@ -257,7 +260,7 @@ impl OtelReceiver {
         // If a reemitter is provided, spawn a task to re-emit the request bytes. Intentionally non-blocking.
         if let Some(reemitter) = reemitter {
             tokio::spawn(async move {
-                if let Err(e) = reemitter.reemit(request_bytes).await {
+                if let Err(e) = reemitter.reemit(request_bytes, headers).await {
                     eprintln!("Failed to re-emit traces: {}", e);
                 }
             });
@@ -272,6 +275,9 @@ impl OtelReceiver {
         senders: Arc<[Sender<ResourceLogs>]>,
         reemitter: Option<Arc<OtelReemitter>>
     ) -> Result<Response<Full<Bytes>>, Infallible> {
+
+        // Captured before read_body() consumes the request, to be re-emitted along with the body.
+        let headers = req.headers().clone();
 
         let request_bytes = match Self::read_body(req).await {
             Ok(b) => b,
@@ -295,7 +301,7 @@ impl OtelReceiver {
         // If a reemitter is provided, spawn a task to re-emit the request bytes. Intentionally non-blocking.
         if let Some(reemitter) = reemitter {
             tokio::spawn(async move {
-                if let Err(e) = reemitter.reemit(request_bytes).await {
+                if let Err(e) = reemitter.reemit(request_bytes, headers).await {
                     eprintln!("Failed to re-emit logs: {}", e);
                 }
             });
@@ -310,6 +316,9 @@ impl OtelReceiver {
         senders: Arc<[Sender<ResourceMetrics>]>,
         reemitter: Option<Arc<OtelReemitter>>
     ) -> Result<Response<Full<Bytes>>, Infallible> {
+
+        // Captured before read_body() consumes the request, to be re-emitted along with the body.
+        let headers = req.headers().clone();
 
         let request_bytes = match Self::read_body(req).await {
             Ok(b) => b,
@@ -333,7 +342,7 @@ impl OtelReceiver {
         // If a reemitter is provided, spawn a task to re-emit the request bytes. Intentionally non-blocking.
         if let Some(reemitter) = reemitter {
             tokio::spawn(async move {
-                if let Err(e) = reemitter.reemit(request_bytes).await {
+                if let Err(e) = reemitter.reemit(request_bytes, headers).await {
                     eprintln!("Failed to re-emit metrics: {}", e);
                 }
             });
