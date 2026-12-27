@@ -15,6 +15,7 @@ use opentelemetry_proto::tonic::metrics::v1::Metric;
 use prost::Message;
 use tokio::net::TcpListener;
 use tokio::runtime::{Handle, Runtime};
+use tokio::task::JoinSet;
 use opentelemetry_proto::tonic::collector::trace::v1::{
     ExportTraceServiceRequest,
     ExportTraceServiceResponse
@@ -98,6 +99,11 @@ impl OtelReceiver {
         metrics_reemitter: Option<Arc<OtelReemitter>>,
     ) {
 
+        // Connection tasks are owned by this set rather than spawned independently.
+        // Dropping serve() (e.g. by aborting its task) drops the set, which aborts all connections and their senders,
+        // so keep-alive connections can't keep the channels open.
+        let mut connection_tasks = JoinSet::new();
+
         loop {
 
             let (stream, _) = match listener.accept().await {
@@ -108,6 +114,9 @@ impl OtelReceiver {
                 },
             };
 
+            // Remove finished connections, so that the set doesn't grow indefinitely.
+            while connection_tasks.try_join_next().is_some() {}
+
             let traces_senders = traces_senders.clone();
             let logs_senders = logs_senders.clone();
             let metrics_senders = metrics_senders.clone();
@@ -117,7 +126,7 @@ impl OtelReceiver {
             let metrics_reemitter = metrics_reemitter.clone();
 
             let io = TokioIo::new(stream);
-            tokio::task::spawn(async move {
+            connection_tasks.spawn(async move {
 
                 if let Err(err) = auto::Builder::new(TokioExecutor::new())
                     .serve_connection(
