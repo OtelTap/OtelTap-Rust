@@ -194,9 +194,9 @@ impl OtelReceiver {
         };
 
         // Pushing each ResourceSpans (with its resource and scopes intact) to all senders
-        for resource_spans in trace_request.resource_spans {
+        for rs in trace_request.resource_spans {
             for sender in senders.iter() {
-                let _ = sender.send(resource_spans.clone());
+                let _ = sender.send(rs.clone());
             }
         }
 
