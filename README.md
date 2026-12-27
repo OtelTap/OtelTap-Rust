@@ -77,7 +77,7 @@ These constants are defined in `src/ffi_functions_flags.rs` and are reserved as 
 
 > This crate builds as both an `rlib` (for use from Rust) and a `cdylib` (for consumption from other languages through FFI) — see `Cargo.toml`.
 >
-> From Rust, use `OtelReceiver` directly: `OtelReceiver::start()` runs the receiver on its own Tokio runtime and must be called outside of one, while `OtelReceiver::start_async()` runs it on the caller's Tokio runtime. Dropping the receiver stops it and disconnects its channels.
+> From Rust, use `OtelReceiver` directly: `OtelReceiver::start()` runs the receiver on its own Tokio runtime and must be called outside of one, while `OtelReceiver::start_async()` runs it on the caller's Tokio runtime. Dropping the receiver stops it and disconnects its channels. `resource_spans_to_ndjson()`, `resource_logs_to_ndjson()` and `resource_metrics_to_ndjson()` produce the same per-record NDJSON lines the console printing uses.
 
 This repo provides the core Rust engine and its raw FFI surface only. Idiomatic, language-specific wrappers (Python, Node.js, .NET, etc.) for consuming it in tests are published as separate repos.
 
@@ -104,6 +104,7 @@ oteltap-core/
 │   ├── lib.rs             # Crate root, re-exports OtelReceiver
 │   ├── otel_receiver.rs   # Embedded hyper/tokio OTLP/HTTP server
 │   ├── otel_reemitter.rs  # Forwards received OTLP payloads to another endpoint
+│   ├── ndjson.rs          # Flattens received telemetry into per-record NDJSON lines
 │   └── ffi_functions.rs   # extern "C" FFI surface (start/stop/poll)
 └── Cargo.toml
 ```
