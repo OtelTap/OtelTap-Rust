@@ -81,7 +81,7 @@ This repo provides the core Rust engine and its raw FFI surface only. Idiomatic,
 
 ## Prerequisites & building
 
-- [Rust toolchain](https://rustup.rs/) — edition 2024, so **Rust 1.85 or newer** is required (`rustup update` if unsure).
+- [Rust toolchain](https://rustup.rs/) — **Rust 1.88 or newer** is required, as some dependencies need it (`rustup update` if unsure).
 
 Build from `oteltap-core/`:
 
