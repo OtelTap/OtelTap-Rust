@@ -292,12 +292,12 @@ fn print_receiver<T: Message, F>(receiver: Receiver<T>, serialize_fn: F)
 where
     F: Fn(&T) -> Result<String, serde_json::Error>,
 {
-    // Continuously receive spans from the channel and print them as NDJSON
-    for span in receiver {
-        match serialize_fn(&span) {
+    // Continuously receive telemetry items from the channel and print them as NDJSON
+    for item in receiver {
+        match serialize_fn(&item) {
             Ok(json) if json.is_empty() => {}, // Nothing to print (e.g. a ResourceSpans without spans)
             Ok(json) => println!("{json}"),
-            Err(e) => eprintln!("Failed to serialize span to JSON: {}", e),
+            Err(e) => eprintln!("Failed to serialize telemetry to JSON: {}", e),
         }
     }
 }
