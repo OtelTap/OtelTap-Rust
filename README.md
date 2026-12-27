@@ -76,6 +76,8 @@ The named codes are defined by Rust's `OtelTapStatus` and published for FFI call
 These constants are defined in `src/ffi_functions_flags.rs` and are reserved as a growing, extensible bitset — future flags (e.g. printing traces as human-readable Gantt charts) can be added as new bits without breaking existing callers or changing the function signature.
 
 > This crate builds as both an `rlib` (for use from Rust) and a `cdylib` (for consumption from other languages through FFI) — see `Cargo.toml`.
+>
+> From Rust, use `OtelReceiver` directly: `OtelReceiver::start()` runs the receiver on its own Tokio runtime and must be called outside of one, while `OtelReceiver::start_async()` runs it on the caller's Tokio runtime. Dropping the receiver stops it and disconnects its channels.
 
 This repo provides the core Rust engine and its raw FFI surface only. Idiomatic, language-specific wrappers (Python, Node.js, .NET, etc.) for consuming it in tests are published as separate repos.
 

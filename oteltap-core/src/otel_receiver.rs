@@ -16,7 +16,7 @@ use opentelemetry_proto::tonic::metrics::v1::ResourceMetrics;
 use prost::Message;
 use tokio::net::TcpListener;
 use tokio::runtime::{Handle, Runtime};
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 use opentelemetry_proto::tonic::collector::trace::v1::{
     ExportTraceServiceRequest,
     ExportTraceServiceResponse
@@ -40,9 +40,11 @@ const MAX_DECOMPRESSED_BODY_SIZE: u64 = 2 * 1024 * 1024 * 1024;
 // Optionally, re-emits the data to another endpoint.
 pub struct OtelReceiver {
 
-    // Our own tokio  runtime
-    #[allow(dead_code)]
-    runtime: Runtime,
+    // Our own tokio runtime, if started with start(). None if started with start_async(), which uses the caller's runtime.
+    runtime: Option<Runtime>,
+
+    // The serve() task. Aborting it drops all connections and, with them, the senders.
+    server_task: AbortHandle,
 
     // The port actually listened on (differs from the requested one if port 0 was passed)
     port: u16,
@@ -55,7 +57,45 @@ impl OtelReceiver {
         self.port
     }
 
+    // Starts the receiver on its own tokio runtime. Must be called from a non-async context (use start_async() otherwise).
     pub fn start(
+        port: u16,
+        traces_senders: Vec<Sender<ResourceSpans>>,
+        logs_senders: Vec<Sender<ResourceLogs>>,
+        metrics_senders: Vec<Sender<ResourceMetrics>>,
+        reemit_traces_to: Option<&str>,
+        reemit_logs_to: Option<&str>,
+        reemit_metrics_to: Option<&str>,
+        listen_on_all_interfaces: bool,
+    ) -> std::io::Result<Self> {
+
+        if Handle::try_current().is_ok() {
+            return Err(Error::new(
+                ErrorKind::Unsupported,
+                "OtelReceiver::start() should be called from a non-async context. Use start_async() instead",
+            ));
+        }
+
+        // Synchronously try to start listening, return an error if it fails (e.g., port already in use).
+        // The server task is spawned onto this runtime, and keeps running on its worker threads after block_on() returns.
+        let runtime = Runtime::new()?;
+        let mut receiver = runtime.block_on(Self::start_async(
+            port,
+            traces_senders,
+            logs_senders,
+            metrics_senders,
+            reemit_traces_to,
+            reemit_logs_to,
+            reemit_metrics_to,
+            listen_on_all_interfaces,
+        ))?;
+
+        receiver.runtime = Some(runtime);
+        Ok(receiver)
+    }
+
+    // Starts the receiver on the current tokio runtime. Must be called from within a tokio runtime.
+    pub async fn start_async(
         port: u16,
         traces_senders: Vec<Sender<ResourceSpans>>,
         logs_senders: Vec<Sender<ResourceLogs>>,
@@ -70,26 +110,17 @@ impl OtelReceiver {
         let logs_reemitter = reemit_logs_to.map(OtelReemitter::new).transpose()?;
         let metrics_reemitter = reemit_metrics_to.map(OtelReemitter::new).transpose()?;
 
-        if Handle::try_current().is_ok() {
-            return Err(Error::new(
-                ErrorKind::Unsupported,
-                "OtelReceiver::start() should be called from a non-async context",
-            ));
-        }
-
         let addr = if listen_on_all_interfaces {
             SocketAddr::from(([0, 0, 0, 0], port))
         } else {
             SocketAddr::from(([127, 0, 0, 1], port))
         };
 
-        // Synchronously try to start listening, return an error if it fails (e.g., port already in use)
-        let runtime = Runtime::new()?;
-        let listener = runtime.block_on(TcpListener::bind(addr))?;
+        let listener = TcpListener::bind(addr).await?;
         let port = listener.local_addr()?.port();
 
-        // Serving requests in the thread pool
-        runtime.spawn(Self::serve(
+        // Serving requests in the background
+        let server_task = tokio::spawn(Self::serve(
             listener,
             Arc::from(traces_senders),
             Arc::from(logs_senders),
@@ -99,7 +130,7 @@ impl OtelReceiver {
             metrics_reemitter.map(Arc::new),
         ));
 
-        Ok(Self { runtime, port })
+        Ok(Self { runtime: None, server_task: server_task.abort_handle(), port })
     }
 
     // Serve incoming connections and spawn a new task for each connection
@@ -369,6 +400,24 @@ impl OtelReceiver {
     }
 }
 
+impl Drop for OtelReceiver {
+
+    fn drop(&mut self) {
+
+        // Stops listening and drops all connections (and their senders, which disconnects the channels).
+        // With start_async(), this happens asynchronously, next time the caller's runtime gets to the task.
+        self.server_task.abort();
+
+        if let Some(runtime) = self.runtime.take() {
+            if Handle::try_current().is_ok() {
+                // Dropping a runtime from within an async context panics, so shutting it down without waiting
+                runtime.shutdown_background();
+            }
+            // Otherwise the runtime is dropped here, which drops all its tasks before returning
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -587,5 +636,31 @@ mod tests {
         let result = OtelReceiver::start(0, vec![], vec![], vec![], None, None, None, false);
 
         assert!(matches!(result, Err(error) if error.kind() == ErrorKind::Unsupported));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn start_async_serves_on_callers_runtime_and_disconnects_on_drop() {
+
+        let (trace_tx, trace_rx) = channel();
+        let receiver = OtelReceiver::start_async(0, vec![trace_tx], vec![], vec![], None, None, None, false)
+            .await
+            .unwrap();
+
+        // The blocking test client and channel reads run off the runtime's worker threads.
+        let port = receiver.port();
+        let body = ExportTraceServiceRequest { resource_spans: vec![ResourceSpans::default()] }.encode_to_vec();
+        let (response, received) = tokio::task::spawn_blocking(move || {
+            let response = request(port, "POST", "/v1/traces", &body);
+            (response, trace_rx.recv_timeout(TIMEOUT).map(|_| trace_rx))
+        })
+        .await
+        .unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+        let trace_rx = received.expect("no ResourceSpans received");
+
+        // Dropping the receiver inside the runtime must not panic, and must eventually disconnect the channel.
+        drop(receiver);
+        let result = tokio::task::spawn_blocking(move || trace_rx.recv_timeout(TIMEOUT)).await.unwrap();
+        assert_eq!(result, Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
     }
 }
