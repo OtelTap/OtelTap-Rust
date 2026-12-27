@@ -80,10 +80,10 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
     let print_traces_thread = if flags & OTELTAP_PRINT_TRACES_AS_NDJSON != 0 {
 
         // Starting trace printer thread
-        let (traces_printer_sender, trace_printer_receiver) = mpsc::channel();
-        traces_senders.push(traces_printer_sender);
+        let (sender, receiver) = mpsc::channel();
+        traces_senders.push(sender);
 
-        Some(std::thread::spawn(move || print_receiver(trace_printer_receiver, |resource_spans| serde_json::to_string(&resource_spans))))
+        Some(std::thread::spawn(move || print_receiver(receiver, resource_spans_to_ndjson)))
 
     } else {
         None
@@ -93,10 +93,10 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
     let print_logs_thread = if flags & OTELTAP_PRINT_LOGS_AS_NDJSON != 0 {
 
         // Starting log printer thread
-        let (logs_printer_sender, log_printer_receiver) = mpsc::channel();
-        logs_senders.push(logs_printer_sender);
+        let (sender, receiver) = mpsc::channel();
+        logs_senders.push(sender);
 
-        Some(std::thread::spawn(move || print_receiver(log_printer_receiver, |resource_logs| serde_json::to_string(&resource_logs))))
+        Some(std::thread::spawn(move || print_receiver(receiver, |logs| serde_json::to_string(&logs))))
 
     } else {
         None
@@ -106,10 +106,10 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
     let print_metrics_thread = if flags & OTELTAP_PRINT_METRICS_AS_NDJSON != 0 {
 
         // Starting metric printer thread
-        let (metrics_printer_sender, metric_printer_receiver) = mpsc::channel();
-        metrics_senders.push(metrics_printer_sender);
+        let (sender, receiver) = mpsc::channel();
+        metrics_senders.push(sender);
 
-        Some(std::thread::spawn(move || print_receiver(metric_printer_receiver, |resource_metrics| serde_json::to_string(&resource_metrics))))
+        Some(std::thread::spawn(move || print_receiver(receiver, |metrics| serde_json::to_string(&metrics))))
 
     } else {
         None
@@ -295,10 +295,31 @@ where
     // Continuously receive spans from the channel and print them as NDJSON
     for span in receiver {
         match serialize_fn(&span) {
+            Ok(json) if json.is_empty() => {}, // Nothing to print (e.g. a ResourceSpans without spans)
             Ok(json) => println!("{json}"),
             Err(e) => eprintln!("Failed to serialize span to JSON: {}", e),
         }
     }
+}
+
+// Flattens a ResourceSpans into one NDJSON line per span: {"resource":...,"scope":...,"span":...}.
+// Each line is self-contained, so it can be grepped/counted line by line, and lines stay short regardless of batch size.
+fn resource_spans_to_ndjson(resource_spans: &ResourceSpans) -> Result<String, serde_json::Error> {
+
+    let resource = serde_json::to_value(&resource_spans.resource)?;
+
+    let mut lines = Vec::new();
+    for scope_spans in &resource_spans.scope_spans {
+
+        let scope = serde_json::to_value(&scope_spans.scope)?;
+
+        for span in &scope_spans.spans {
+            let span = serde_json::to_value(span)?;
+            lines.push(serde_json::json!({ "resource": resource, "scope": scope, "span": span }).to_string());
+        }
+    }
+
+    Ok(lines.join("\n"))
 }
 
 #[cfg(test)]
