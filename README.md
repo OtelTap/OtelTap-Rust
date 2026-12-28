@@ -1,8 +1,68 @@
 # OtelTap
 
-**OtelTap** is a Rust-based, embeddable OTLP (OpenTelemetry Protocol) receiver designed to be driven from **any language via FFI**. It's meant to be dropped straight into your end-to-end / integration test suites so tests can **await and assert on real telemetry** (traces, logs, metrics) emitted by the system under test — instead of guessing timing or mocking the OTel SDK.
+**OtelTap** is an embeddable OTLP (OpenTelemetry Protocol) receiver for **end-to-end / integration tests**. Start it inside your test, point the system under test at it, and **await and assert on real telemetry** (traces, logs, metrics) — instead of guessing timing or mocking the OTel SDK.
 
 [![Rust](https://github.com/OtelTap/OtelTap-Rust/actions/workflows/rust.yml/badge.svg)](https://github.com/OtelTap/OtelTap-Rust/actions/workflows/rust.yml)
+
+## Quick start
+
+Add the `oteltap` crate (not yet on crates.io) and Tokio to your dev-dependencies:
+
+```toml
+[dev-dependencies]
+oteltap = { git = "https://github.com/OtelTap/OtelTap-Rust" }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+```
+
+Then, in a test:
+
+```rust
+use oteltap::{OtelTapHttpProtobufReceiver, OtelTapHttpProtobufReceiverSettings};
+use std::time::Duration;
+
+#[tokio::test]
+async fn checkout_emits_a_span() {
+
+    let receiver = OtelTapHttpProtobufReceiver::start(&OtelTapHttpProtobufReceiverSettings {
+        print_traces_as_ndjson: true,
+        ..Default::default() // http_port 0 lets the OS choose a free port, see receiver.http_port()
+    }).await.unwrap();
+
+    // Register before triggering the system under test. Only telemetry received afterwards is matched.
+    let span = receiver.await_trace(|span, _resource, _scope| span.name == "checkout");
+
+    // ... point the system under test at http://localhost:{receiver.http_port()} and exercise it ...
+
+    let span = tokio::time::timeout(Duration::from_secs(10), span).await
+        .expect("timed out")
+        .expect("receiver stopped");
+
+    assert_eq!(span.status.unwrap().code, 1); // STATUS_CODE_OK
+}
+```
+
+## Features
+
+- **Receives** OTLP/HTTP (protobuf) traces, logs, and metrics on a local port.
+- **Awaits** specific items: `await_trace()` / `await_log()` / `await_metric()` resolve to the first matching `Span` / `LogRecord` / `Metric`. Predicates also get the item's resource and instrumentation scope. Each item completes at most one awaiter, the earliest registered matching one.
+- **Streams** everything: `stream_traces()` / `stream_logs()` / `stream_metrics()` return `Stream`s of `ResourceSpans` / `ResourceLogs` / `ResourceMetrics`, as received.
+- **Prints incoming telemetry to the console as NDJSON**, one compact JSON object per span / log record / metric, together with its resource and instrumentation scope — handy for humans, CI logs, and AI coding agents tailing test output.
+- **Re-emits** everything it receives to another OTLP/HTTP(S) endpoint, together with the original request headers (e.g. auth), so your usual pipelines/visualizers keep working unmodified while the tap is attached.
+
+Dropping the receiver stops it, ends all streams, and resolves pending awaiters with `None`. The `opentelemetry-proto` types are re-exported as `oteltap::opentelemetry_proto`.
+
+### Settings
+
+`OtelTapHttpProtobufReceiverSettings` (all fields default to off / empty):
+
+| Field | Meaning |
+|---|---|
+| `http_port` | Port to listen on, or `0` to let the OS choose a free one (see `receiver.http_port()`). |
+| `listen_on_all_interfaces` | Listen on `0.0.0.0` instead of `127.0.0.1`. |
+| `print_traces_as_ndjson` / `print_logs_as_ndjson` / `print_metrics_as_ndjson` | Print received items to standard output as NDJSON: `{"resource":...,"scope":...,"span":...}` (or `"log"` / `"metric"`). |
+| `reemit_traces_to_url` / `reemit_logs_to_url` / `reemit_metrics_to_url` | Re-emit received data to this URL, e.g. `http://localhost:4318/v1/traces`. |
+
+> **Note:** only the **OTLP/HTTP protobuf** transport is supported (`Content-Type: application/x-protobuf`) — this is the recommended encoding for OTLP over HTTP (the OTLP spec treats HTTP/JSON as debug-only). OTLP/gRPC is not implemented. Request bodies may be uncompressed or gzip-compressed (`Content-Encoding: gzip`); other encodings are rejected with `415 Unsupported Media Type`.
 
 ## Built for agentic AI development
 
@@ -13,29 +73,51 @@ OtelTap is designed with **AI coding agents ("copilots") as first-class users**,
 3. **Infer** what actually happened — which spans fired, what attributes/status/errors show up, what got logged, what metrics moved — directly from that structured output.
 4. **Apply code changes** based on that evidence, immediately, and re-run to verify — all within the same agentic loop, with re-emission ensuring humans watching the normal observability stack still see the exact same picture.
 
-## Why
+## Other languages
 
-When testing a service that emits OpenTelemetry data, you usually want to:
+Wrappers for other languages (.NET, Python, etc.) live in separate repos. They are built on top of the C FFI exposed by the `oteltap-core` crate — see [FFI reference](#ffi-reference) below if you are writing one.
 
-1. Spin up a lightweight OTLP endpoint the service can point at.
-2. Wait for a specific span/log/metric to show up, then assert on its contents.
-3. Still let the data flow through to your normal observability stack, so you don't lose visibility while testing.
-4. See what's coming through, right in the test/CI console, without attaching a separate viewer.
+## Building
 
-OtelTap does all of this in a single embeddable component:
+- [Rust toolchain](https://rustup.rs/) — **Rust 1.88 or newer** is required, as some dependencies need it (`rustup update` if unsure).
 
-- **Receives** OTLP/HTTP (protobuf) traces, logs, and metrics on a local port.
-- **Exposes them via a C-compatible FFI**, so tests written in Python, Node.js, Java, .NET, Go, etc. can poll for received spans/logs/metrics (grouped with their resource and instrumentation scopes) by handle — no Rust required on the caller's side.
-- **Prints incoming telemetry to the console as NDJSON**, one compact JSON object per line — handy for humans, CI logs, and AI coding agents ("copilots") tailing test output.
-- **Re-emits** everything it receives to another OTLP/HTTP endpoint, together with the original request headers (e.g. auth), so your usual pipelines/visualizers keep working unmodified while the tap is attached.
+This repo is a Cargo workspace. From its root:
 
-## How it works
+```sh
+cargo build --release
+cargo test --workspace
+```
 
-Each receiver listens on `127.0.0.1:<port>` by default (or `0.0.0.0:<port>`, all interfaces, if the `OTELTAP_LISTEN_ON_ALL_INTERFACES` flag is set) for standard OTLP/HTTP protobuf requests (`/v1/traces`, `/v1/logs`, `/v1/metrics`), decodes them, and fans each item out three ways: into a channel polled via FFI, to a background NDJSON printer thread, and (optionally, per signal type) to another OTLP/HTTP endpoint for re-emission. An opaque `u64` handle identifies each running receiver, so one process can host multiple independent taps.
+## Project layout
 
-> **Note:** only the **OTLP/HTTP protobuf** transport is supported (`Content-Type: application/x-protobuf`) — this is the recommended encoding for OTLP over HTTP (the OTLP spec treats HTTP/JSON as debug-only). OTLP/gRPC is not implemented. Request bodies may be uncompressed or gzip-compressed (`Content-Encoding: gzip`); other encodings are rejected with `415 Unsupported Media Type`.
+```
+Cargo.toml                 # Workspace root
+oteltap/                   # Idiomatic Rust receiver (the primary API)
+├── src/
+│   ├── lib.rs             # Crate root
+│   ├── otel_tap_http_protobuf_receiver.rs           # Streams and awaiters on top of OtelReceiver
+│   ├── otel_tap_http_protobuf_receiver_settings.rs  # Receiver settings
+│   └── resource_telemetry_dispatcher.rs  # Fans received telemetry out to streams and awaiters
+└── Cargo.toml
+oteltap-core/              # Core engine and C FFI for other-language wrappers
+├── include/
+│   └── oteltap_status.h   # FFI status codes for C callers
+├── src/
+│   ├── lib.rs             # Crate root, re-exports OtelReceiver
+│   ├── otel_receiver.rs   # Embedded hyper/tokio OTLP/HTTP server
+│   ├── otel_reemitter.rs  # Forwards received OTLP payloads to another endpoint
+│   ├── resource_telemetry.rs  # ResourceTelemetry trait: per-item iteration and NDJSON output
+│   ├── ffi_functions.rs   # extern "C" FFI surface (start/stop/poll)
+│   ├── ffi_functions_flags.rs  # FFI flag constants
+│   └── otel_tap_status.rs # FFI status codes
+└── Cargo.toml
+```
 
-## FFI surface
+## FFI reference
+
+`oteltap-core` builds as both an `rlib` and a `cdylib` (`oteltap_core.dll` / `liboteltap_core.so` / `liboteltap_core.dylib` under `target/release/`), which other-language wrappers load to call the `oteltap_*` functions below. Most users should use one of those wrappers (or the `oteltap` crate) instead.
+
+Each receiver is identified by an opaque `u64` handle, so one process can host multiple independent taps. Received items are fanned out into channels polled via FFI, to a background NDJSON printer thread, and (optionally) to re-emission endpoints.
 
 All exported functions use the C ABI (`extern "C"`, `#[no_mangle]`) and return an `i32` status code (`0` = success, negative = error).
 
@@ -73,79 +155,15 @@ The named codes are defined by Rust's `OtelTapStatus` and published for FFI call
 | `OTELTAP_PRINT_METRICS_AS_NDJSON` | `1 << 2` | Print each received metric as one NDJSON line, together with its resource and instrumentation scope: `{"resource":...,"scope":...,"metric":...}`. |
 | `OTELTAP_LISTEN_ON_ALL_INTERFACES` | `1 << 8` | Bind the receiver to `0.0.0.0:<port>` (all network interfaces) instead of the default `127.0.0.1:<port>`. |
 
-These constants are defined in `src/ffi_functions_flags.rs` and are reserved as a growing, extensible bitset — future flags (e.g. printing traces as human-readable Gantt charts) can be added as new bits without breaking existing callers or changing the function signature.
+These constants are defined in `oteltap-core/src/ffi_functions_flags.rs` and are reserved as a growing, extensible bitset — future flags (e.g. printing traces as human-readable Gantt charts) can be added as new bits without breaking existing callers or changing the function signature.
 
-> This crate builds as both an `rlib` (for use from Rust) and a `cdylib` (for consumption from other languages through FFI) — see `Cargo.toml`.
->
-> From Rust, use `OtelReceiver` directly: `OtelReceiver::start()` runs the receiver on its own Tokio runtime and must be called outside of one, while `OtelReceiver::start_async()` runs it on the caller's Tokio runtime. Dropping the receiver stops it and disconnects its channels. The `ResourceTelemetry` trait, implemented for `ResourceSpans`, `ResourceLogs` and `ResourceMetrics`, iterates over individual items and produces (`to_ndjson()`) the same per-record NDJSON lines the console printing uses.
+### Using `oteltap-core` from Rust
 
-This repo provides the core Rust engine, its raw FFI surface, and an idiomatic Rust wrapper (the `oteltap` crate). Idiomatic wrappers for other languages (Python, Node.js, .NET, etc.) for consuming it in tests are published as separate repos.
-
-## Using from Rust
-
-The `oteltap` crate's `OtelTapHttpProtobufReceiver` wraps `OtelReceiver` for use in async tests:
-
-```rust
-use oteltap::{OtelTapHttpProtobufReceiver, OtelTapHttpProtobufReceiverSettings};
-use std::time::Duration;
-
-let receiver = OtelTapHttpProtobufReceiver::start(&OtelTapHttpProtobufReceiverSettings {
-    print_traces_as_ndjson: true,
-    ..Default::default() // http_port 0 lets the OS choose a free port, see receiver.http_port()
-}).await?;
-
-// Register before triggering the system under test. Only telemetry received afterwards is matched.
-let span = receiver.await_trace(|span, _resource, _scope| span.name == "checkout");
-
-// ... point the system under test at receiver.http_port() and exercise it ...
-
-let span = tokio::time::timeout(Duration::from_secs(10), span).await?;
-```
-
-- `stream_traces()` / `stream_logs()` / `stream_metrics()` return `Stream`s of `ResourceSpans` / `ResourceLogs` / `ResourceMetrics`, as received.
-- `await_trace()` / `await_log()` / `await_metric()` resolve to the first matching `Span` / `LogRecord` / `Metric`. Predicates also get the item's resource and instrumentation scope. Each item completes at most one awaiter, the earliest registered matching one.
-- Dropping the receiver stops it, ends all streams, and resolves pending awaiters with `None`.
-- The `opentelemetry-proto` types are re-exported as `oteltap::opentelemetry_proto`.
-
-## Prerequisites & building
-
-- [Rust toolchain](https://rustup.rs/) — **Rust 1.88 or newer** is required, as some dependencies need it (`rustup update` if unsure).
-
-Build from the repo root (a Cargo workspace with `oteltap-core` and `oteltap`):
-
-```sh
-cargo build --release
-```
-
-This produces both artifacts declared in `Cargo.toml`'s `crate-type`:
-
-- an `rlib`, for consuming `oteltap-core` directly from other Rust code;
-- a `cdylib` (`oteltap_core.dll` / `liboteltap_core.so` / `liboteltap_core.dylib`, depending on OS) under `target/release/` (at the repo root), which is the shared library other languages load via FFI to call the `oteltap_*` functions.
-
-## Project layout
-
-```
-Cargo.toml                 # Workspace root
-oteltap-core/
-├── src/
-│   ├── lib.rs             # Crate root, re-exports OtelReceiver
-│   ├── otel_receiver.rs   # Embedded hyper/tokio OTLP/HTTP server
-│   ├── otel_reemitter.rs  # Forwards received OTLP payloads to another endpoint
-│   ├── resource_telemetry.rs  # ResourceTelemetry trait: per-item iteration and NDJSON output
-│   └── ffi_functions.rs   # extern "C" FFI surface (start/stop/poll)
-└── Cargo.toml
-oteltap/
-├── src/
-│   ├── lib.rs             # Crate root
-│   ├── otel_tap_http_protobuf_receiver.rs           # Streams and awaiters on top of OtelReceiver
-│   ├── otel_tap_http_protobuf_receiver_settings.rs  # Receiver settings
-│   └── resource_telemetry_dispatcher.rs  # Fans received telemetry out to streams and awaiters
-└── Cargo.toml
-```
+Lower-level than the `oteltap` crate: `OtelReceiver::start()` runs the receiver on its own Tokio runtime and must be called outside of one, while `OtelReceiver::start_async()` runs it on the caller's Tokio runtime. Received data is delivered via `std::sync::mpsc` channels. Dropping the receiver stops it and disconnects its channels. The `ResourceTelemetry` trait, implemented for `ResourceSpans`, `ResourceLogs` and `ResourceMetrics`, iterates over individual items and produces (`to_ndjson()`) the same per-record NDJSON lines the console printing uses.
 
 ## Status
 
-This is an early-stage project; the FFI surface and error codes may still change.
+This is an early-stage project; the API, FFI surface and error codes may still change.
 
 ## Contributing
 
