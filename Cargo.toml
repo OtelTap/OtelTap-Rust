@@ -1,0 +1,3 @@
+[workspace]
+members = ["oteltap-core", "oteltap"]
+resolver = "3"

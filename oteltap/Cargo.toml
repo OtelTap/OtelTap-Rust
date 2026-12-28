@@ -1,0 +1,20 @@
+[package]
+name = "oteltap"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+
+[dependencies]
+oteltap-core = { path = "../oteltap-core" }
+opentelemetry-proto = { version = "0.32", default-features = false, features = [
+    "gen-tonic-messages",
+    "logs",
+    "trace",
+    "metrics"
+]}
+tokio = { version = "1", features = ["sync"] }
+tokio-stream = "0.1"
+
+[dev-dependencies]
+prost = "0.14.4"
+tokio = { version = "1", features = ["macros", "rt", "net", "io-util", "time"] }

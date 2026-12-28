@@ -12,7 +12,7 @@ use prost::Message;
 
 use crate::{OtelReceiver, OtelTapStatus};
 use crate::ffi_functions_flags::*;
-use crate::ndjson::{resource_spans_to_ndjson, resource_logs_to_ndjson, resource_metrics_to_ndjson};
+use crate::ResourceTelemetry;
 
 // Atomic counter for generating unique handles for OtelReceivers
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
@@ -81,10 +81,15 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
     let print_traces_thread = if flags & OTELTAP_PRINT_TRACES_AS_NDJSON != 0 {
 
         // Starting trace printer thread
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::channel::<ResourceSpans>();
         traces_senders.push(sender);
 
-        Some(std::thread::spawn(move || print_receiver(receiver, resource_spans_to_ndjson)))
+        // In a separate thread, continuously receive telemetry items from the channel and print them as NDJSON
+        Some(std::thread::spawn(move || {
+            for item in receiver {
+                item.print_as_ndjson();
+            }
+        }))
 
     } else {
         None
@@ -94,10 +99,15 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
     let print_logs_thread = if flags & OTELTAP_PRINT_LOGS_AS_NDJSON != 0 {
 
         // Starting log printer thread
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::channel::<ResourceLogs>();
         logs_senders.push(sender);
 
-        Some(std::thread::spawn(move || print_receiver(receiver, resource_logs_to_ndjson)))
+        // In a separate thread, continuously receive telemetry items from the channel and print them as NDJSON
+        Some(std::thread::spawn(move || {
+            for item in receiver {
+                item.print_as_ndjson();
+            }
+        }))
 
     } else {
         None
@@ -107,10 +117,15 @@ pub extern "C" fn oteltap_start_receiving_http_protobuf(
     let print_metrics_thread = if flags & OTELTAP_PRINT_METRICS_AS_NDJSON != 0 {
 
         // Starting metric printer thread
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::channel::<ResourceMetrics>();
         metrics_senders.push(sender);
 
-        Some(std::thread::spawn(move || print_receiver(receiver, resource_metrics_to_ndjson)))
+        // In a separate thread, continuously receive telemetry items from the channel and print them as NDJSON
+        Some(std::thread::spawn(move || {
+            for item in receiver {
+                item.print_as_ndjson();
+            }
+        }))
 
     } else {
         None
@@ -307,20 +322,6 @@ fn internal_poll<T: Message>(
     OtelTapStatus::Ok // Successfully returned data or indicated no data available
 }
 
-
-fn print_receiver<T: Message, F>(receiver: Receiver<T>, serialize_fn: F)
-where
-    F: Fn(&T) -> Result<String, serde_json::Error>,
-{
-    // Continuously receive telemetry items from the channel and print them as NDJSON
-    for item in receiver {
-        match serialize_fn(&item) {
-            Ok(json) if json.is_empty() => {}, // Nothing to print (e.g. a ResourceSpans without spans)
-            Ok(json) => println!("{json}"),
-            Err(e) => eprintln!("Failed to serialize telemetry to JSON: {}", e),
-        }
-    }
-}
 
 #[cfg(test)]
 mod tests {

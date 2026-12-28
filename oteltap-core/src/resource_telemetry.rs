@@ -1,63 +1,124 @@
-use opentelemetry_proto::tonic::logs::v1::ResourceLogs;
-use opentelemetry_proto::tonic::trace::v1::ResourceSpans;
-use opentelemetry_proto::tonic::metrics::v1::ResourceMetrics;
+use opentelemetry_proto::tonic::common::v1::InstrumentationScope;
+use opentelemetry_proto::tonic::logs::v1::{LogRecord, ResourceLogs};
+use opentelemetry_proto::tonic::metrics::v1::{Metric, ResourceMetrics};
+use opentelemetry_proto::tonic::resource::v1::Resource;
+use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, Span};
 
-// Flattens a ResourceSpans into one NDJSON line per span: {"resource":...,"scope":...,"span":...}.
-// Each line is self-contained, so it can be grepped/counted line by line, and lines stay short regardless of batch size.
-pub fn resource_spans_to_ndjson(resource_spans: &ResourceSpans) -> Result<String, serde_json::Error> {
+// What ResourceSpans, ResourceLogs and ResourceMetrics have in common
+pub trait ResourceTelemetry: Clone + Send + 'static {
 
-    let resource = serde_json::to_value(&resource_spans.resource)?;
+    // Span, LogRecord or Metric
+    type Item: Clone + Send + 'static;
 
-    let mut lines = Vec::new();
-    for scope_spans in &resource_spans.scope_spans {
+    // Calls f for each item, along with its resource and instrumentation scope (None if not provided by the sender)
+    fn for_each_item(&self, f: impl FnMut(&Self::Item, Option<&Resource>, Option<&InstrumentationScope>));
 
-        let scope = serde_json::to_value(&scope_spans.scope)?;
+    // Flattens into one NDJSON line per item: {"resource":...,"scope":...,"span|log|metric":...}.
+    // Each line is self-contained, so it can be grepped/counted line by line, and lines stay short regardless of batch size.
+    fn to_ndjson(&self) -> Result<String, serde_json::Error>;
 
-        for span in &scope_spans.spans {
-            let span = serde_json::to_value(span)?;
-            lines.push(serde_json::json!({ "resource": resource, "scope": scope, "span": span }).to_string());
+    // Prints one NDJSON line per item into standard output
+    fn print_as_ndjson(&self) {
+        match self.to_ndjson() {
+            Ok(lines) if lines.is_empty() => {}, // Nothing to print (e.g. a ResourceSpans without spans)
+            Ok(lines) => println!("{lines}"),
+            Err(e) => eprintln!("Failed to serialize telemetry to JSON: {e}"),
         }
     }
-
-    Ok(lines.join("\n"))
 }
 
-// Flattens a ResourceLogs into one NDJSON line per log record: {"resource":...,"scope":...,"log":...}.
-// Same rationale as for spans: self-contained, greppable lines that stay short regardless of batch size.
-pub fn resource_logs_to_ndjson(resource_logs: &ResourceLogs) -> Result<String, serde_json::Error> {
+impl ResourceTelemetry for ResourceSpans {
 
-    let resource = serde_json::to_value(&resource_logs.resource)?;
+    type Item = Span;
 
-    let mut lines = Vec::new();
-    for scope_logs in &resource_logs.scope_logs {
+    fn for_each_item(&self, mut f: impl FnMut(&Span, Option<&Resource>, Option<&InstrumentationScope>)) {
 
-        let scope = serde_json::to_value(&scope_logs.scope)?;
-
-        for log in &scope_logs.log_records {
-            let log = serde_json::to_value(log)?;
-            lines.push(serde_json::json!({ "resource": resource, "scope": scope, "log": log }).to_string());
+        for spans in &self.scope_spans {
+            for span in &spans.spans {
+                f(span, self.resource.as_ref(), spans.scope.as_ref());
+            }
         }
     }
 
-    Ok(lines.join("\n"))
+    fn to_ndjson(&self) -> Result<String, serde_json::Error> {
+
+        let resource = serde_json::to_value(&self.resource)?;
+
+        let mut lines = Vec::new();
+        for spans in &self.scope_spans {
+
+            let scope = serde_json::to_value(&spans.scope)?;
+
+            for span in &spans.spans {
+                let span = serde_json::to_value(span)?;
+                lines.push(serde_json::json!({ "resource": resource, "scope": scope, "span": span }).to_string());
+            }
+        }
+
+        Ok(lines.join("\n"))
+    }
 }
 
-// Flattens a ResourceMetrics into one NDJSON line per metric: {"resource":...,"scope":...,"metric":...}.
-// Same rationale as for spans: self-contained, greppable lines that stay short regardless of batch size.
-pub fn resource_metrics_to_ndjson(resource_metrics: &ResourceMetrics) -> Result<String, serde_json::Error> {
+impl ResourceTelemetry for ResourceLogs {
 
-    let resource = serde_json::to_value(&resource_metrics.resource)?;
+    type Item = LogRecord;
 
-    let mut lines = Vec::new();
-    for scope_metrics in &resource_metrics.scope_metrics {
+    fn for_each_item(&self, mut f: impl FnMut(&LogRecord, Option<&Resource>, Option<&InstrumentationScope>)) {
 
-        let scope = serde_json::to_value(&scope_metrics.scope)?;
-
-        for metric in &scope_metrics.metrics {
-            let metric = serde_json::to_value(metric)?;
-            lines.push(serde_json::json!({ "resource": resource, "scope": scope, "metric": metric }).to_string());
+        for logs in &self.scope_logs {
+            for log in &logs.log_records {
+                f(log, self.resource.as_ref(), logs.scope.as_ref());
+            }
         }
     }
 
-    Ok(lines.join("\n"))
+    fn to_ndjson(&self) -> Result<String, serde_json::Error> {
+
+        let resource = serde_json::to_value(&self.resource)?;
+
+        let mut lines = Vec::new();
+        for logs in &self.scope_logs {
+
+            let scope = serde_json::to_value(&logs.scope)?;
+
+            for log in &logs.log_records {
+                let log = serde_json::to_value(log)?;
+                lines.push(serde_json::json!({ "resource": resource, "scope": scope, "log": log }).to_string());
+            }
+        }
+
+        Ok(lines.join("\n"))
+    }
+}
+
+impl ResourceTelemetry for ResourceMetrics {
+
+    type Item = Metric;
+
+    fn for_each_item(&self, mut f: impl FnMut(&Metric, Option<&Resource>, Option<&InstrumentationScope>)) {
+
+        for metrics in &self.scope_metrics {
+            for metric in &metrics.metrics {
+                f(metric, self.resource.as_ref(), metrics.scope.as_ref());
+            }
+        }
+    }
+
+    fn to_ndjson(&self) -> Result<String, serde_json::Error> {
+
+        let resource = serde_json::to_value(&self.resource)?;
+
+        let mut lines = Vec::new();
+        for metrics in &self.scope_metrics {
+
+            let scope = serde_json::to_value(&metrics.scope)?;
+
+            for metric in &metrics.metrics {
+                let metric = serde_json::to_value(metric)?;
+                lines.push(serde_json::json!({ "resource": resource, "scope": scope, "metric": metric }).to_string());
+            }
+        }
+
+        Ok(lines.join("\n"))
+    }
 }
