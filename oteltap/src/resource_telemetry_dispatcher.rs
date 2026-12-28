@@ -22,7 +22,7 @@ impl<R: ResourceTelemetry> ResourceTelemetryDispatcher<R> {
 
     // Creates a ResourceTelemetryDispatcher and starts a thread forwarding everything that comes from the given channel to it.
     // The thread ends when the channel disconnects, i.e. when the OtelReceiver is dropped.
-    pub(crate) fn start_forwarding(receiver: Receiver<R>, print_as_ndjson: bool) -> Arc<Self> {
+    pub(crate) fn start(receiver: Receiver<R>, print_as_ndjson: bool) -> Arc<Self> {
 
         let dispatcher = Arc::new(Self { subscribers: Mutex::new(Vec::new()), awaiters: Mutex::new(Vec::new()) });
         let dispatcher_clone = dispatcher.clone();
@@ -90,4 +90,5 @@ impl<R: ResourceTelemetry> ResourceTelemetryDispatcher<R> {
             }
         });
     }
+
 }

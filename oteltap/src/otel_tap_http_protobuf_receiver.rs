@@ -48,9 +48,9 @@ impl OtelTapHttpProtobufReceiver {
 
         Ok(Self {
             receiver,
-            trace_dispatcher: ResourceTelemetryDispatcher::start_forwarding(traces_receiver, settings.print_traces_as_ndjson),
-            log_dispatcher: ResourceTelemetryDispatcher::start_forwarding(logs_receiver, settings.print_logs_as_ndjson),
-            metric_dispatcher: ResourceTelemetryDispatcher::start_forwarding(metrics_receiver, settings.print_metrics_as_ndjson),
+            trace_dispatcher: ResourceTelemetryDispatcher::start(traces_receiver, settings.print_traces_as_ndjson),
+            log_dispatcher: ResourceTelemetryDispatcher::start(logs_receiver, settings.print_logs_as_ndjson),
+            metric_dispatcher: ResourceTelemetryDispatcher::start(metrics_receiver, settings.print_metrics_as_ndjson),
         })
     }
 
