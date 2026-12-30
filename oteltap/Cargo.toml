@@ -3,6 +3,12 @@ name = "oteltap"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
+description = "Embeddable OTLP/HTTP receiver that lets end-to-end tests and AI coding agents await, assert on and see real traces, logs and metrics"
+license = "MIT"
+repository = "https://github.com/OtelTap/OtelTap-Rust"
+readme = "../README.md"
+keywords = ["opentelemetry", "otlp", "testing", "ai-agents", "telemetry"]
+categories = ["development-tools::testing", "command-line-utilities"]
 
 [dependencies]
 oteltap-core = { path = "../oteltap-core" }

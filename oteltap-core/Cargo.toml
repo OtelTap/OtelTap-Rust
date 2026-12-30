@@ -3,6 +3,12 @@ name = "oteltap-core"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
+description = "Core engine and C FFI of OtelTap, an embeddable OTLP/HTTP receiver that lets tests and AI coding agents await, assert on and see real telemetry"
+license = "MIT"
+repository = "https://github.com/OtelTap/OtelTap-Rust"
+readme = "../README.md"
+keywords = ["opentelemetry", "otlp", "testing", "ai-agents", "ffi"]
+categories = ["development-tools::testing", "development-tools::ffi"]
 
 [lib]
 crate-type = ["rlib", "cdylib"]
