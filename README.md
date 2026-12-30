@@ -64,11 +64,33 @@ Dropping the receiver stops it, ends all streams, and resolves pending awaiters 
 
 > **Note:** only the **OTLP/HTTP protobuf** transport is supported (`Content-Type: application/x-protobuf`) — this is the recommended encoding for OTLP over HTTP (the OTLP spec treats HTTP/JSON as debug-only). OTLP/gRPC is not implemented. Request bodies may be uncompressed or gzip-compressed (`Content-Encoding: gzip`); other encodings are rejected with `415 Unsupported Media Type`.
 
+## Command-line interface
+
+For quick manual checks (or shell scripts/CI steps) that don't need the Rust API, the `oteltap` crate also builds an `oteltap` binary (`cargo install --git https://github.com/OtelTap/OtelTap-Rust oteltap`, or `cargo run -p oteltap --` from this repo):
+
+```sh
+# Listen on the default OTLP/HTTP port (4318), printing all telemetry as NDJSON until Ctrl+C:
+oteltap
+
+# Listen on a specific port, and exit 0 as soon as a matching span/log/metric is seen:
+oteltap --port 4318 --await-span "(checkout|payment)"
+oteltap --await-log "user .* logged in"
+oteltap --await-metric "request_count"
+
+# Ask the OS for a free port and print the actual listening port:
+oteltap --port 0
+
+# Listen on all IPv4 interfaces instead of only on loopback:
+oteltap --listen-on-all-interfaces
+```
+
+`--await-span`/`--await-log`/`--await-metric` each take a regex, matched against the span name, the log record body, or the metric name. If several are given, the CLI exits as soon as *any one* of them matches, and prints the match as JSON. With none given, it runs until manually interrupted. If the receiver fails to start (e.g. the port is taken), it exits with code 1.
+
 ## Built for agentic AI development
 
 OtelTap is designed with **AI coding agents ("copilots") as first-class users**, not just an afterthought. Telemetry is one of the richest sources of ground truth about what a system actually did — far more reliable than logs alone or guessing from source code — and OtelTap is built so an agent can close the loop on its own, without a human relaying data back and forth:
 
-1. **Run** an integration/e2e test that exercises the system under test.
+1. **Run** an integration/e2e test (or the CLI) that exercises the system under test.
 2. **See telemetry instantly** in the console as NDJSON, right in the same tool-call output the agent already reads — no separate viewer, no polling a dashboard, no screenshots.
 3. **Infer** what actually happened — which spans fired, what attributes/status/errors show up, what got logged, what metrics moved — directly from that structured output.
 4. **Apply code changes** based on that evidence, immediately, and re-run to verify — all within the same agentic loop, with re-emission ensuring humans watching the normal observability stack still see the exact same picture.
@@ -95,6 +117,7 @@ Cargo.toml                 # Workspace root
 oteltap/                   # Idiomatic Rust receiver (the primary API)
 ├── src/
 │   ├── lib.rs             # Crate root
+│   ├── main.rs            # `oteltap` CLI
 │   ├── otel_tap_http_protobuf_receiver.rs           # Streams and awaiters on top of OtelReceiver
 │   ├── otel_tap_http_protobuf_receiver_settings.rs  # Receiver settings
 │   └── resource_telemetry_dispatcher.rs  # Fans received telemetry out to streams and awaiters
