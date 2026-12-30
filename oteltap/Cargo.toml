@@ -11,7 +11,7 @@ keywords = ["opentelemetry", "otlp", "testing", "ai-agents", "telemetry"]
 categories = ["development-tools::testing", "command-line-utilities"]
 
 [dependencies]
-oteltap-core = { path = "../oteltap-core" }
+oteltap-core = { version = "0.1.0", path = "../oteltap-core" }
 opentelemetry-proto = { version = "0.32", default-features = false, features = [
     "gen-tonic-messages",
     "logs",

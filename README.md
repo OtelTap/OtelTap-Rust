@@ -6,11 +6,11 @@
 
 ## Quick start
 
-Add the `oteltap` crate (not yet on crates.io) and Tokio to your dev-dependencies:
+Add the [`oteltap`](https://crates.io/crates/oteltap) crate and Tokio to your dev-dependencies:
 
 ```toml
 [dev-dependencies]
-oteltap = { git = "https://github.com/OtelTap/OtelTap-Rust" }
+oteltap = "0.1"
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 ```
 
@@ -66,7 +66,7 @@ Dropping the receiver stops it, ends all streams, and resolves pending awaiters 
 
 ## Command-line interface
 
-For quick manual checks (or shell scripts/CI steps) that don't need the Rust API, the `oteltap` crate also builds an `oteltap` binary (`cargo install --git https://github.com/OtelTap/OtelTap-Rust oteltap`, or `cargo run -p oteltap --` from this repo):
+For quick manual checks (or shell scripts/CI steps) that don't need the Rust API, the `oteltap` crate also builds an `oteltap` binary (`cargo install oteltap`, or `cargo run -p oteltap --` from this repo):
 
 ```sh
 # Listen on the default OTLP/HTTP port (4318), printing all telemetry as NDJSON until Ctrl+C:
