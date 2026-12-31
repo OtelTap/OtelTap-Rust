@@ -819,7 +819,7 @@ dependencies = [
 
 [[package]]
 name = "oteltap"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "clap",
  "opentelemetry-proto",
@@ -833,7 +833,7 @@ dependencies = [
 
 [[package]]
 name = "oteltap-core"
-version = "0.1.0"
+version = "2.0.0"
 dependencies = [
  "flate2",
  "http-body-util",

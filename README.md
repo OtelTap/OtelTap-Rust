@@ -10,7 +10,7 @@ Add the [`oteltap`](https://crates.io/crates/oteltap) crate and Tokio to your de
 
 ```toml
 [dev-dependencies]
-oteltap = "0.1"
+oteltap = "2"
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 ```
 

@@ -1,6 +1,6 @@
 [package]
 name = "oteltap"
-version = "0.1.0"
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Embeddable OTLP/HTTP receiver that lets end-to-end tests and AI coding agents await, assert on and see real traces, logs and metrics"
@@ -11,7 +11,7 @@ keywords = ["opentelemetry", "otlp", "testing", "ai-agents", "telemetry"]
 categories = ["development-tools::testing", "command-line-utilities"]
 
 [dependencies]
-oteltap-core = { version = "0.1.0", path = "../oteltap-core" }
+oteltap-core = { version = "2.0.0", path = "../oteltap-core" }
 opentelemetry-proto = { version = "0.32", default-features = false, features = [
     "gen-tonic-messages",
     "logs",
