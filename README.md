@@ -3,6 +3,7 @@
 **OtelTap** is an embeddable OTLP (OpenTelemetry Protocol) receiver for **end-to-end / integration tests**. Start it inside your test, point the system under test at it, and **await and assert on real telemetry** (traces, logs, metrics) — instead of guessing timing or mocking the OTel SDK.
 
 [![Rust](https://github.com/OtelTap/OtelTap-Rust/actions/workflows/rust.yml/badge.svg)](https://github.com/OtelTap/OtelTap-Rust/actions/workflows/rust.yml)
+[![Crates.io version](https://img.shields.io/crates/v/oteltap.svg)](https://crates.io/crates/oteltap)
 
 ## Quick start
 
