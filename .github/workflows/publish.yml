@@ -1,0 +1,34 @@
+name: Publish to crates.io
+
+# Manual only: run it from the Actions tab in GitHub ("Run workflow")
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  publish:
+
+    runs-on: ubuntu-latest
+
+    permissions:
+      id-token: write # Lets the job request the OIDC token that crates.io trusted publishing accepts
+      contents: read
+
+    steps:
+    - uses: actions/checkout@v4
+    - name: Run tests
+      run: cargo test --workspace --locked
+    - name: Authenticate with crates.io
+      id: auth
+      uses: rust-lang/crates-io-auth-action@v1
+    # oteltap depends on oteltap-core, so oteltap-core goes first
+    - name: Publish oteltap-core
+      run: cargo publish -p oteltap-core --locked
+      env:
+        CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+    - name: Publish oteltap
+      run: cargo publish -p oteltap --locked
+      env:
+        CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
